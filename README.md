@@ -55,7 +55,7 @@ Axon/
 | 2 | 接口骨架（13 公开头、pimpl 桩、CMake、守卫） | 完成，已评审（未编译验证） |
 | 3 | Tests（QtTest、假件、三层兜底） | 完成，已评审（未编译验证） |
 | 4 | 实现（协议、工具、线程、核心域） | 完成，已评审（未编译验证） |
-| 5 | Example（Chat / Tool / ToSoftware / Harness） | 未开始 |
+| 5 | Example（Chat / Tool / ToSoftware / Harness） | 完成，已评审（未编译验证） |
 
 ## 许可
 

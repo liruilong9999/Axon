@@ -1,0 +1,70 @@
+{
+  "configVersion": 1,
+  "provider": {
+    "type": "openai-compatible",
+    "baseUrl": "https://api.deepseek.com",
+    "model": "deepseek-flash",
+    "apiKey": "",
+    "apiKeyEnv": "DEEPSEEK_API_KEY",
+    "requestTimeoutMs": 0,
+    "connectTimeoutMs": 10000,
+    "streamIdleTimeoutMs": 120000,
+    "cancelFallbackMs": 30000,
+    "maxRetries": 0,
+    "retryBackoffMs": 500,
+    "maxRetryBackoffMs": 8000,
+    "extraHeaders": {},
+    "extraBody": { "thinking": { "type": "disabled" } }
+  },
+  "context": {
+    "compressThresholdTokens": 24576,
+    "keepRecentMessages": 8,
+    "compressStrategy": "drop-oldest"
+  },
+  "tools": {
+    "workspaceRoot": "",
+    "maxParallelCalls": 1,
+    "disabled": [],
+    "osInfo": { "enabled": false, "includeHostName": false },
+    "fileRead": { "enabled": false, "maxBytes": 262144 },
+    "fileWrite": {
+      "enabled": false,
+      "maxBytes": 1048576,
+      "allowOverwrite": false,
+      "createParentDirs": false
+    },
+    "shell": {
+      "enabled": false,
+      "timeoutMs": 30000,
+      "maxOutputBytes": 65536,
+      "inheritEnv": false,
+      "envPassthrough": [
+        "PATH",
+        "SystemRoot",
+        "COMSPEC",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "HOME",
+        "USERPROFILE",
+        "LANG",
+        "LC_ALL",
+        "SHELL"
+      ],
+      "allowCwdOverride": false
+    }
+  },
+  "policy": {
+    "dangerousCommandPolicy": "deny",
+    "requireConfirmationForWrite": false,
+    "requireConfirmationForShell": false,
+    "confirmationTimeoutMs": 30000,
+    "maxToolRounds": 5,
+    "allowedTools": []
+  },
+  "logging": {
+    "level": "info",
+    "logToolArguments": false,
+    "logAbsolutePaths": false
+  }
+}

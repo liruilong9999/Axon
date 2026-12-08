@@ -10,7 +10,7 @@
 - 关键能力：非流式/流式对话、工具调用（内置操作系统识别/文件读/文件写/Shell 执行，默认全关）、上下文压缩、异步事件。
 - 硬边界：**公开头文件只依赖 QtCore**；库内零全局状态（不读文件、不读环境变量、无单例）；不引入第三方依赖。
 
-**当前状态（阶段 4 实现已评审通过）**：13 个公开头（仅 QtCore）、CMake 构建与安装导出骨架、公开头/分层守卫脚本、9 个 QtTest 目标与 4 个假件（覆盖 02/03/04 三张矩阵）均已就位；阶段 4 实现落盘：核心域（Client/Session/Request/Conversation/ToolLoop/ContextCompactor）、协议适配（OpenAiCompatibleProvider/SseParser/JsonCodec/ErrorMapper）、QtNetwork 传输、四个内置工具与 PathGuard/ShellCommandGuard（领域策略在 `src/internal/`）、组合根 `DefaultComposition`；**仍未编译验证**（仓库无 C++ 编译器与 Qt 套件），阶段 5（Example）待做。
+**当前状态（全部 5 个阶段完成，阶段 5 Example 已评审通过）**：13 个公开头（仅 QtCore）、CMake 构建与安装导出骨架、公开头/分层守卫脚本、9 个 QtTest 目标与 4 个假件（覆盖 02/03/04 三张矩阵）、阶段 4 全部实现（核心域/协议/传输/工具/组合根）、阶段 5 四场景示例（Chat/Tool/ToSoftware/Harness 离线自检，`config.example.json` + `ExampleConfig`）均已就位；**仍未编译验证**（仓库无 C++ 编译器与 Qt 套件），真实网络仅手工验证。
 
 ## 2. 仓库结构
 
@@ -150,4 +150,4 @@ cmake --build lib/build --config Debug -- /m
 | 2 | 接口骨架（13 公开头 + pimpl 桩 + CMake + 守卫） | 完成，已评审（未编译验证） |
 | 3 | Tests（QtTest、假件、三层兜底） | 完成，已评审（未编译验证） |
 | 4 | 实现（协议、工具、线程、核心域） | 完成，已评审（未编译验证） |
-| 5 | Example（Chat/Tool/ToSoftware/Harness） | 未开始 |
+| 5 | Example（Chat/Tool/ToSoftware/Harness） | 完成，已评审（未编译验证） |

@@ -95,7 +95,7 @@ Axon/
 - [x] 阶段 2 骨架：13 个公开头 + pimpl 桩 + CMake（含安装导出）+ 守卫（已评审；未编译验证）
 - [ ] 阶段 3：Tests（QtTest、假件、三层兜底）
 - [x] 阶段 4：实现（协议、工具、线程、核心域）（已评审；未编译验证）
-- [ ] 阶段 5：Example（Chat / Tool / ToSoftware / Harness）
+- [x] 阶段 5：Example（Chat / Tool / ToSoftware / Harness）（已评审；未编译验证）
 
 每个阶段结束先独立评审再提交；阶段 2–5 在上一阶段评审通过后规划。
 
