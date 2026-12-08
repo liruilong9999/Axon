@@ -9,6 +9,7 @@
  * - 仅依赖 QtCore，不出现网络/进程/界面类型；
  * - ToolContext 使用 pimpl，构造/析构与访问器实现位于库内 .cpp；
  * - 端口类（Tool/ToolApprovalReply/ToolApprovalHandler）为纯虚接口，虚析构内联；
+ * - 工具描述结构 ToolSpec 定义在 Axon/Types.h：值类型、可跨线程按值传递，本头不重复定义；
  * - 内置工具默认全部关闭；围栏为空时文件/Shell 工具不可用（fail-closed）。
  */
 #ifndef AXON_TOOL_H
@@ -28,7 +29,12 @@ struct Error;              ///< 前置声明：错误模型见 Axon/Error.h
 class ToolContextPrivate;  ///< 私有实现（impl），定义在库内私有头，不进公开头
 class ToolExecutor;        ///< 私有实现：工具执行器（阶段 4），ToolContext 的友元
 
-/// 工具执行结果（成功时由工具填充；失败由执行器填 Error）
+/**
+ * @brief 工具执行结果（成功时由工具填充；失败由执行器填 Error）。
+ *
+ * 值类型：可拷贝、可默认构造；已 Q_DECLARE_METATYPE，可跨线程按值传递
+ * （供 `Request::toolCallFinished` 的队列连接使用）。
+ */
 struct ToolResult
 {
     QString text;      ///< 给模型看的文本结果，回填为 tool 消息的 content
@@ -53,16 +59,29 @@ public:
 
     Q_DISABLE_COPY(ToolContext)
 
-    /// 是否已请求取消：工具应在长循环中周期检查并尽快退出（协作式取消）
+    /**
+     * @brief 是否已请求取消（协作式取消）。
+     * @return true 表示应尽快退出；false 表示继续执行。
+     * @note 工具应在长循环中周期性检查（例如每读 64 KiB 或每 100 ms 一次）。
+     */
     bool isCancellationRequested() const;
 
-    /// 工作目录围栏根（绝对路径、已规范化）；未配置时为空，此时文件/Shell 工具不可用
+    /**
+     * @brief 工作目录围栏根目录。
+     * @return 绝对路径（已规范化）；未配置时返回空串，此时文件/Shell 工具不可用（fail-closed）。
+     */
     QString workspaceRoot() const;
 
-    /// 本次调用的唯一 ID（用于日志关联；公开信号同样使用 callId）
+    /**
+     * @brief 本次工具调用的唯一 ID。
+     * @return 非空字符串；与公开信号 toolCallStarted/toolCallFinished 的 callId 一致，用于日志关联。
+     */
     QString callId() const;
 
-    /// 所属请求 ID
+    /**
+     * @brief 所属请求 ID。
+     * @return 非空字符串；用于日志关联与请求级取消。
+     */
     QString requestId() const;
 
 private:
@@ -82,6 +101,9 @@ private:
  * 异常：不得让异常越过 execute() 边界（执行器兜底映射为 ToolExecutionFailed）。
  *
  * 默认状态：内置工具默认全部关闭（默认最小工具集），需宿主显式开启后才会暴露给模型。
+ *
+ * @note 工具描述值类型 `ToolSpec`（name/description/parameters）定义在 `Axon/Types.h`，
+ *       同样是值类型、可跨线程按值传递；本端口用 parametersSchema() 提供等价数据。
  */
 class Tool
 {
@@ -89,13 +111,22 @@ public:
     /// 析构（纯虚接口，允许内联；R-13）
     virtual ~Tool() = default;
 
-    /// 工具名：匹配 [A-Za-z0-9_-]{1,128}，全局唯一，不得使用保留前缀 axon.
+    /**
+     * @brief 工具名。
+     * @return 匹配 [A-Za-z0-9_-]{1,128} 的全局唯一名称；不得使用保留前缀 axon.
+     */
     virtual QString name() const = 0;
 
-    /// 给模型看的一句话说明（建议中文）
+    /**
+     * @brief 给模型看的一句话说明。
+     * @return 中文或英文短句；建议写明"做什么"与"何时用"。
+     */
     virtual QString description() const = 0;
 
-    /// 参数 JSON Schema 子集；无参工具也必须返回 {"type":"object","properties":{}}，不得返回空对象
+    /**
+     * @brief 参数的 JSON Schema 子集。
+     * @return Schema 对象；无参工具也必须返回 {"type":"object","properties":{}}，不得返回空对象。
+     */
     virtual QJsonObject parametersSchema() const = 0;
 
     /**

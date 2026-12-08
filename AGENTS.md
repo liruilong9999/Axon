@@ -10,7 +10,7 @@
 - 关键能力：非流式/流式对话、工具调用（内置操作系统识别/文件读/文件写/Shell 执行，默认全关）、上下文压缩、异步事件。
 - 硬边界：**公开头文件只依赖 QtCore**；库内零全局状态（不读文件、不读环境变量、无单例）；不引入第三方依赖。
 
-**当前状态（阶段 2 接口骨架已评审通过）**：13 个公开头（仅 QtCore）、核心域 pimpl 桩（Client/Session/Request/ToolContext）、CMake 构建与安装导出骨架、公开头/分层守卫脚本均已就位；**没有业务实现、未编译验证**（仓库无 C++ 编译器与 Qt 套件）。进入阶段 3（Tests）→ 4（实现）→ 5（Example）。
+**当前状态（阶段 3 Tests 已评审通过）**：13 个公开头（仅 QtCore）、核心域 pimpl 桩（Client/Session/Request/ToolContext）、CMake 构建与安装导出骨架、公开头/分层守卫脚本均已就位；9 个 QtTest 目标（config/error/sse/request_state/async/tools_file/tools_shell/tool_policy/approval）与 4 个假件（FakeHttpTransport/FakeLlmProvider/FakeTool/FakeApprovalHandler）覆盖 02 §8.3 P 矩阵、03 §8.3 T 矩阵、04 §8.3 A 矩阵，延后仅 T-26 的 Client 级日志断言（依赖阶段 4 `AxonLog`）；**没有业务实现、未编译验证**（仓库无 C++ 编译器与 Qt 套件）。进入阶段 4（实现）→ 5（Example）。
 
 ## 2. 仓库结构
 
@@ -61,7 +61,7 @@ cmake -G "Visual Studio 18 2026" -A x64 -S lib -B lib/build
 cmake --build lib/build --config Debug -- /m
 ```
 
-测试（阶段 3 起）：`ctest --test-dir lib/build -C Debug --output-on-failure`。
+测试（阶段 3 起；`ctest --test-dir` 需 CMake 3.20，本项目最低 3.16，故先 `cd`）：在 `lib/build` 下执行 `ctest -C Debug --output-on-failure`。
 
 守卫（阶段 2 起，随测试一起跑）：公开头仅 QtCore / 自包含 / 分层扫描 / 禁用符号扫描，见 [design_zh.md §10.3](docs/design_zh.md)。
 
@@ -148,6 +148,6 @@ cmake --build lib/build --config Debug -- /m
 | --- | --- | --- |
 | 1 | 设计文档（主文档 + 四份分册） | 完成，已评审 |
 | 2 | 接口骨架（13 公开头 + pimpl 桩 + CMake + 守卫） | 完成，已评审（未编译验证） |
-| 3 | Tests（QtTest、假件、三层兜底） | 未开始 |
+| 3 | Tests（QtTest、假件、三层兜底） | 完成，已评审（未编译验证） |
 | 4 | 实现（协议、工具、线程、核心域） | 未开始 |
 | 5 | Example（Chat/Tool/ToSoftware/Harness） | 未开始 |

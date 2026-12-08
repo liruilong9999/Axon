@@ -101,8 +101,9 @@ public:
     /*!
      * @brief 创建一个会话。
      * @param[in] parent 会话的父对象；为 nullptr 时默认父对象为 this（随 Client 释放）。
-     * @return 新会话指针（归 Client 所有）；线程误用或 Client 已关闭时返回 nullptr。
-     * @note 仅可在 Client 线程调用。
+     * @return 新会话指针（归 Client 所有）；线程误用或 Client 正在析构（关闭中）时返回 nullptr。
+     * @note 仅可在 Client 线程调用。Client 被 delete（或随父对象析构）后即不可用：
+     *       指针失效，再调用任何方法都是未定义行为，不能靠返回值判断"已关闭"。
      */
     Session *createSession(QObject *parent = nullptr);
 
@@ -143,7 +144,7 @@ public:
 
     /*!
      * @brief 列出当前可用的工具定义（值拷贝，便于宿主做配置界面）。
-     * @return 当前可用（已注册 + 已启用 + 未被配置排除）的工具定义列表，即即将
+     * @return 当前可用（已注册 + 已启用 + 未被配置排除）的工具定义列表，即将
      *         暴露给模型的集合；线程误用或该集合为空时返回空列表。
      * @note 口径同 03 分册 §4.2（tools.disabled / policy.allowedTools）；
      *       不返回已注销或已禁用项，也不返回未注册项。

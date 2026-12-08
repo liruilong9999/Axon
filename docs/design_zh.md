@@ -196,6 +196,10 @@ sequenceDiagram
 
 > 头文件分组裁决（R-1/C-7）：`ToolSpec` 归 `Types.h`（`ChatRequest.tools` 用它，让协议类型自包含）；`ChatMessage`/`Response` 同归 `Types.h`；`ToolContext`/`ToolResult`/`ToolCallInfo`/`ToolApproval*` 归 `Tool.h`。04 §1.5 示例里的 `Message.h`/`Response.h`/`ToolContext.h` 仅示意，按本表落地。
 
+> include 预算（N-02 裁决，跨分册统一）：每个公开头直接 include 的 Qt 模块头 **≤ 6 个**，按
+> include-what-you-use 执行——只 include 真正用到的头，**不为凑数删必要 include**，也不堆砌无关头。
+> 01 分册 §5.1 与本条一致；04 分册 §1.2 的旧"≤4"由异步分册维护者同步为 ≤6。
+
 ### 3.2 值类型
 
 ```cpp
@@ -472,9 +476,10 @@ private:
 };
 ```
 
-> `availableTools()` 返回**当前可用集合**（已注册 + 已启用 + 未被 `tools.disabled` 排除），
-> 与即将发给模型的 `tools` 字段一致；v1 **不新增** `registeredTools()`。宿主若需要"全量已注册列表"，
-> 由宿主自己记录注册过的工具名，或按配置里的 `disabled` 推导（03 §4.2）。
+> `availableTools()` 返回**当前可用集合**：已注册 + 已启用 + 未被 `tools.disabled` 排除，
+> 且满足 `policy.allowedTools` 白名单（非空时只保留白名单内的工具）；它与即将发给模型的
+> `tools` 字段一致。v1 **不新增** `registeredTools()`。宿主若需要"全量已注册列表"，
+> 由宿主自己记录注册过的工具名，或按配置里的 `disabled` / `allowedTools` 推导（03 §4.2）。
 
 ```cpp
 // Axon/Session.h
@@ -658,7 +663,7 @@ flowchart LR
 
 ### 4.6 可替换性
 
-换后端 = 实现 `LlmProvider`（`sendChat`/`cancel`）+ 在组合根注入，不改核心域。测试用 `FakeLlmProvider`（`singleShot(0)` 逐条投递，可模拟"永不终态"）与 `FakeHttpTransport`（可控分片喂原始字节，锁住解析层）。
+换后端 = 实现 `LlmProvider`（`sendChat`/`cancel`）+ 在组合根注入，不改核心域。测试用 `FakeLlmProvider`（以 sink 为 context object 的 `QueuedConnection` 逐条投递，sink 先析构时未投递事件由 Qt 丢弃，可模拟"永不终态"）与 `FakeHttpTransport`（可控分片喂原始字节，锁住解析层）。
 
 ---
 
@@ -838,7 +843,7 @@ stateDiagram-v2
 
 ### 7.3 流式合并与顺序
 
-- 核心域合并 16 ms 或满 8 KiB 立即冲刷；终态前强制冲刷，保证 `delta` 早于终态。
+- 核心域合并 16 ms 或满 8 KiB 立即冲刷；finished/failed 前强制冲刷；cancelled 丢弃待发增量。
 - 空串不发；终态/取消后的迟到增量丢弃。
 - 不在持锁状态下回调使用方；槽内 `cancel()`/`deleteLater()` 安全（取消动作发生在干净的事件循环轮次）。
 - 非流式同源：同一套解析与终态逻辑，只是不发 `delta`。
@@ -979,17 +984,23 @@ target_compile_definitions(Axon PRIVATE AXON_BUILDING_LIBRARY)
 ### 10.2 用例清单（摘要，详见分册）
 
 - 协议（02 §8.3，P-01～P-20）：1 字节切片中文不出现 U+FFFD、注释/空行不产生 delta、`[DONE]` 与 `finish_reason` 两种收尾、无 `[DONE]` 断流、`tool_calls` 交错分片聚合、429 的 `retryAfterMs`、401 错误体脱敏、线程误用、队列投递顺序、sink 析构后不崩。
-- 工具（03 §8.3，T-01～T-32）：围栏越界/符号链接逃逸、读写大小上限、原子写、非 UTF-8、危险命令表驱动、确认超时/重复应答、Shell 超时杀进程树、输出截断不死锁、环境变量隔离（`DEEPSEEK_API_KEY` 不泄漏）、事件线程、串行化、注销后销毁、工具循环上限。
+- 工具（03 §8.3，T-01～T-36）：围栏越界/符号链接逃逸、读写大小上限、原子写、非 UTF-8、危险命令表驱动、确认超时/重复应答、Shell 超时杀进程树、输出截断不死锁、环境变量隔离（`DEEPSEEK_API_KEY` 不泄漏）、事件线程、串行化、注销后销毁、工具循环上限。
 - 异步（04 §8.3，A-01～A-17）：终态唯一、`delta` 早于终态、取消唯一、总超时、`deleteLater`、槽内取消/`deleteLater`、跨线程连接、工具事件线程、串行、无事件循环创建失败、头文件卫生。
 
+阶段 3 覆盖明细以各 `tst_*.cpp` 文件头「覆盖/延后」表为准（含 P/T/A 编号），主文档不再双写。
+
 ### 10.3 守卫（阶段 2 落地）
+
+守卫脚本：`lib/Axon/cmake/CheckPublicHeaders.cmake`（`AxonGuards` 目标；同时注册为 CTest 用例 `axon_public_headers`）；
+公开头自包含由 CMake 的 `AxonHeaderHygiene` 目标逐头单独编译。任一守卫失败即阻断（阶段 2 起生效）。
 
 | 守卫 | 做法 |
 | --- | --- |
 | 公开头仅 QtCore | 扫描 `include/Axon/*.h` 的 `#include <Qt*`，只允许 `QtCore` |
-| 自包含 | 每个公开头单独编译为 TU（`HeaderHygiene` 目标只给 `Qt5::Core` 头路径） |
-| 分层 | `src/core/**` 禁 `QtNetwork`/`QProcess`/`QFile`/`QSettings`/`QThread`；适配器不互引 |
-| 符号 | 公开头禁用符号扫描（`QNetworkAccessManager`、`QProcess`、`std::function` 等） |
+| 头数量与名字 | 必须正好 **13 个**且名字与 §3.1 一致；新增/删除头须同步文档与本脚本的期望清单 |
+| 禁词 | 公开头（**去掉注释后**）不得出现 `QNetworkAccessManager`、`QProcess`、`QThread`、`QThreadPool`、`QTimer`、`QEventLoop`、`QFile`、`QLoggingCategory`、`QStringLiteral`、`std::`（注释里提到不算违规） |
+| 自包含 | 每个公开头单独作为一个 TU 编译（`AxonHeaderHygiene` 只给 `Qt5::Core` 头路径） |
+| 分层 | `src/core/**` 禁 `QtNetwork`/`QProcess`/`QFile`/`QDir`/`QSettings`/`QStandardPaths` 的 include；`src/adapter/protocol/**` 不得 include `adapter/net/` 私有头 |
 
 ---
 
@@ -1011,17 +1022,18 @@ lib/
 │     ├─ core/                                   ②  阶段 2 只有桩：构造/析构/空实现，无业务逻辑
 │     │  ├─ Client.cpp  Session.cpp  Request.cpp  ToolContext.cpp       ②
 │     │  ├─ private/Client_p.h  Session_p.h  Request_p.h  ToolContext_p.h  ②
-│     │  └─ （阶段 4 新增）Conversation/ToolLoop/ContextCompactor/Config/Error/Types.cpp、private/ToolRegistry.h  ④
+│     │  └─ （阶段 4 新增）Conversation/ToolLoop/ContextCompactor/Config/Error/Types.cpp、ToolExecutor.cpp/.h、private/ToolRegistry.h  ④
 │     ├─ composition/DefaultComposition.cpp      ④  唯一 new 适配器的 TU
 │     ├─ adapter/protocol/                       ④  OpenAiCompatibleProvider、SseParser、JsonCodec、DeepSeekPreset、ErrorMapper
 │     ├─ adapter/net/                            ④  IHttpTransport.h、QtNetworkTransport
 │     ├─ adapter/tools/                          ④  OsInfoTool、FileReadTool、FileWriteTool、ShellExecTool、PathGuard、ShellCommandGuard、ToolPolicyImpl
 │     └─ internal/                               ④  AxonLog、ThreadCheck、MetaTypes、Version
 ├─ Tests/
-│  ├─ CMakeLists.txt                             ③
+│  ├─ CMakeLists.txt                             ③  每个 tst_*.cpp 一个目标 + add_test
 │  ├─ tst_config / tst_error / tst_sse / tst_request_state
-│  ├─ tst_tools_file / tst_tools_shell / tst_tool_policy / tst_async
-│  └─ fake/FakeLlmProvider、FakeHttpTransport、FakeTool
+│  ├─ tst_tools_file / tst_tools_shell / tst_tool_policy / tst_async / tst_approval
+│  ├─ fake/FakeLlmProvider、FakeHttpTransport、FakeTool、FakeApprovalHandler
+│  └─ consumers/addsub、findpkg                  ③  A9 消费者样例（独立工程，不参与主构建）
 └─ Example/
    ├─ common/ExampleConfig.cpp/.h                ⑤  读 config.json + env → Config
    ├─ Chat/ Tool/ ToSoftware/ Harness/           ⑤  四场景示例（Harness 可离线）
@@ -1029,6 +1041,8 @@ lib/
 ```
 
 > 阶段 2 实际落地与上表的对应：13 个公开头齐全；`src/core` 只有 4 个桩 `.cpp` 与 4 个 `_p.h`（其余标 ④ 的留给阶段 4）；公开头/分层守卫脚本在 `lib/Axon/cmake/CheckPublicHeaders.cmake`（②，**不在** `lib/Tests/`；Tests 阶段只加调用它的 CTest 用例）；`AxonConfig.cmake`/`AxonConfigVersion.cmake` 由 CMake 生成到构建目录，随安装一同导出。
+
+> 阶段 4 的工具执行器类名登记（N-07）：`ToolExecutor`（`src/core/ToolExecutor.cpp/.h`）。`Axon/Tool.h` 已声明 `friend class ToolExecutor;`，执行器用它填充 `ToolContext` 的 `workspaceRoot`/`callId`/`requestId`（03 §3.1.3）；**类名改动必须同步 `Tool.h` 与本表**，否则 `ToolContext` 的私有数据无人可写。
 
 ### 11.2 验收标准（阶段 2）
 
@@ -1052,7 +1066,7 @@ lib/
 **A4 / A9 的阶段 2 状态（显式记录，不静默跳过）**：
 
 - **A4（公共 API 无 `throw`、边界 `catch(...)` 桩）**：阶段 2 的 `.cpp` 只有构造/析构/空实现，没有"公共入口函数体"可收口，因此**本阶段不落 catch 桩**。延后到**阶段 4**：实现协议、工具与核心域时，每个公共入口统一 `try { ... } catch (...) { → InternalError }`（01 分册 E2），并在阶段 3 增加"公共 API 不抛异常"的用例锁死。阶段 2 只验"没有 `throw`"（静态扫描）。
-- **A9（消费者样例：`add_subdirectory` 与 `find_package` 各一份）**：延后到**阶段 3**（在 `lib/Tests/` 下加两个最小消费者工程；判据是"配置阶段通过"）。依赖条件是本阶段已就位的导出骨架（`AxonConfig.cmake` 含 `Core+Network` 的 `find_dependency`、`AxonConfigVersion.cmake`、`AxonTargets.cmake`）与**可构建环境**——当前仓库无编译器与 Qt 套件，无法验证，故不标"已通过"。
+- **A9（消费者样例：`add_subdirectory` 与 `find_package` 各一份）**：**阶段 3 已落盘**——`lib/Tests/consumers/addsub`（子目录集成）与 `lib/Tests/consumers/findpkg`（`find_package(Axon 0.1)` 安装导出），均为独立最小工程、不参与主构建（见 `lib/Tests/README.md` §4）。判据仍是"**配置阶段**通过"；依赖本阶段已就位的导出骨架（`AxonConfig.cmake` 含 `Core+Network` 的 `find_dependency`、`AxonConfigVersion.cmake`、`AxonTargets.cmake`）与**可构建环境**——当前仓库无编译器与 Qt 套件，故"未配置、未编译验证"，不标"已通过"。
 - A8（构建）维持原判：**无环境记"未编译验证"，不得记为通过**。
 
 ---
@@ -1083,7 +1097,7 @@ lib/
 | Q-3 | 是否提供同步封装（`Axon/Sync.h`） | 有 CLI/脚本使用方时 |
 | Q-4 | 动态库 ABI 承诺是否收紧（值类型 pimpl 化） | 若动态库成为主交付方式 |
 | Q-5 | 重试封装是否内置（当前只给 `retryable`/`retryAfterMs`） | 实测限流频繁时 |
-| Q-6 | 阶段 2 复评残留 N-01～N-09（导出判据表、include 预算、ToolExecutor 登记、取消后 delta 语义等，均非阻塞） | 阶段 3 首个补丁 |
+| Q-6 | 阶段 2 复评残留 N-01～N-09（导出判据表、include 预算、ToolExecutor 登记、取消后 delta 语义等，均非阻塞） | 已关闭（N-01～N-09 于阶段 3 关闭；N-01 见 Export.h 判据表、N-07 见测试 include 路径） |
 
 ### 12.3 分册冲突裁决记录
 

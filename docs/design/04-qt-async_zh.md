@@ -38,7 +38,7 @@
 | 公开头 | QtCore-only + pimpl + 前置声明 | 使用方编译单元不被拖入 QtNetwork，ABI 隔离 |
 | 网络归属 | 内置 provider 与其 QNAM 都属 Client 线程，QNAM 每 provider 一个、惰性创建 | QNAM 本身异步；解析是微秒级，无需额外线程 |
 | 工具归属 | 每 Client 一个 `QThreadPool`，`maxThreadCount = max(2, maxParallelCalls)`；工具端口同步、工具线程内允许阻塞 | 与 03 一致；超时/取消/并发集中到执行器一处 |
-| 流式节流 | 核心域合并 16 ms 或满 8 KiB 立即冲刷；终态前强制冲刷 | 逐 token 发信号的代价在 UI 重排，不在 CPU |
+| 流式节流 | 核心域合并 16 ms 或满 8 KiB 立即冲刷；`finished`/`failed` 前强制冲刷；取消时**丢弃待发**增量 | 逐 token 发信号的代价在 UI 重排，不在 CPU |
 | 取消 | 同步置位 `Cancelling` + 异步 `abort` + `provider.cancelFallbackMs`（默认 30000 ms）兜底定时器 | 核心域实现，满足"最迟 `cancelFallbackMs` 内必进 `cancelled()`"（R-12）；不复用空闲/总时长超时 |
 | 超时 | 连接/空闲超时在适配器（02）；总超时在核心域 Request（01，覆盖工具循环） | 各管一段，不重复计时 |
 | 异常 | 公共边界 `try/catch(...)` 收口为 `InternalError`；工具边界兜底为 `ToolExecutionFailed`；核心域不抛 | 01 E2 + 03 §3.1.4；异常不穿透 Qt 事件循环 |
@@ -89,7 +89,7 @@
 | `<QtCore/QExplicitlySharedDataPointer>` | 值类型隐式共享（implicit sharing，如 `ChatMessage`） | `Types.h` |
 | `<QtCore/QtGlobal>` | 导出宏、`Q_UNUSED` 等 | `Export.h` |
 
-**include 预算**：每个公开头直接 include 的 Qt 模块头 ≤ 4 个；值类型头（`Types.h`/`Error.h`/`ProviderConfig.h`）允许被其他公开头 include（它们本身很薄、只依赖 QtCore）。
+**include 预算**：每个公开头直接 include 的 Qt 模块头 ≤ 6 个（如 `Request.h` 的 `QJsonObject`/`QObject`/`QScopedPointer`/`QString`/`QStringList`，按 include-what-you-use 显式写出，不依赖传递包含）；值类型头（`Types.h`/`Error.h`/`ProviderConfig.h`）允许被其他公开头 include（它们本身很薄、只依赖 QtCore）。
 
 > 13 个公开头与类型归属以主文档 §3.1 为准：`Types.h`（`ChatMessage`/`ToolSpec`/`ChatRequest`/`Response` 等）、`Error.h`、`ProviderConfig.h`、`Config.h`、`ToolPolicy.h`、`Tool.h`（`Tool`/`ToolContext`/`ToolResult`/`ToolCallInfo`/`ToolApproval*`）、`LlmProvider.h`、`Client.h`、`Session.h`、`Request.h`、`Export.h`、`Version.h`、`Axon.h`。04 的示例与守卫清单统一使用上述头名（C-7/R-1）。
 
@@ -410,7 +410,7 @@ int main() { return 0; }
 - `started()` 必须经事件队列投递（`invokeMethod`/`singleShot(0)`），不得在 `send()` 栈内同步发射；`send()` 返回后立即 `connect` 不会丢（R-6），A-01 用 `QSignalSpy` 可稳定断言。
 - `toolApprovalRequested` **挂 `Request`**（不是 `Client`，R-11），只用于展示；应答走 `ToolApprovalHandler`（5.5）。
 - `toolCallFinished` 中 `error.code == ErrorCode::NoError` 表示成功；失败时 `result` 为空、`error` 有值。**单个工具失败不自动终止回合**（是否终止由 03 的策略与 01 的回合语义决定）；只有回合级错误才 `failed`。
-- 取消不是错误：`cancelled()` 不携带 `Error`；取消后不再有 `delta`/`failed`/`finished`（01 §3.5）。
+- 取消不是错误：`cancelled()` 不携带 `Error`；取消后**不再发射 `delta`**（待发增量丢弃；已发出的 `delta` 不可撤回，作为部分结果保留），也不会再有 `failed`/`finished`（01 §3.5、N-09 口径）。
 - 流中断但已有增量时：已发的 `delta` 就是"部分结果"，`failed(Error)` **不带正文**、只补充错误信息；`StreamInterrupted` 的 message 提示"以 delta 为准"（R-5）。
 - `started` 与终态之间的 `delta`/`toolCall*`/`toolApprovalRequested` 都保证在终态之前；终态之后库不再发射任何信号。
 
@@ -452,7 +452,7 @@ stateDiagram-v2
 实现约束（缺一不可）：
 
 1. **单一收口**：私有实现只暴露 `finishWithResponse` / `finishWithError` / `finishWithCancelled` 三个终态函数，内部统一检查 `m_terminalEmitted`，已终态则记 `[axon.request] 忽略重复终态` 警告并返回。
-2. **状态先置、信号后发**：先置 `m_terminalEmitted = true` 与状态，再 `flushDelta()`，最后发终态信号并 `deleteLater()`。这样终态信号槽里调用 `cancel()` 也不会再发 `cancelled`。
+2. **状态先置、信号后发**：先置 `m_terminalEmitted = true` 与状态，再处理待发增量（`finished`/`failed` 冲刷；`cancelled` 丢弃，见 §4.4），最后发终态信号并 `deleteLater()`。这样终态信号槽里调用 `cancel()` 也不会再发 `cancelled`。
 3. **迟到事件丢弃**：适配器在终态后仍可能投递 `onError`/`onFinished`（abort 的异步性）；核心域入口先检查状态，非 `Running` 直接丢弃。
 4. **取消兜底**：`cancel()` 启动 `provider.cancelFallbackMs`（默认 30000 ms，范围 1000～300000，R-12）单次定时器；到期仍未收到 `onCancelled`，强制 `finishWithCancelled()` 并记 `[axon.request] 取消兜底超时，强制进入 Cancelled` 的 critical 日志。不复用 `streamIdleTimeoutMs`（适配器空闲超时）与 `requestTimeoutMs`（总时长）。
 5. **终态后自动释放**：终态信号发射后调用 `deleteLater()`（01 D9）。使用方在终态前持裸指针，终态后应改用 `QPointer` 观察。
@@ -617,7 +617,7 @@ sequenceDiagram
     NET-->>PR: finished(OperationCanceledError)（迟到，被忽略）
     PR-)RQ: 队列投递 onCancelled
     RQ->>RQ: Cancelling → Cancelled
-    RQ->>RQ: 冲刷待发增量（如有）
+    RQ->>RQ: 丢弃待发增量（取消后不再发 delta）
     RQ-->>U: emit cancelled()
     RQ->>RQ: deleteLater()
 
@@ -630,7 +630,7 @@ sequenceDiagram
 要点：
 
 - `cancel()` 同步返回，只做"置位 + 通知 + 启动兜底"；真正的 `abort` 与终态由事件循环异步完成。
-- 取消后仍可能收到已排队的 `delta`（事件队列里已有），随后才是 `cancelled()`；不会再收到 `finished`/`failed`。
+- 取消后**不再发射 `delta`**：已缓冲待发的增量直接丢弃；已发出的 `delta` 不可撤回（作为部分结果保留）。随后才是 `cancelled()`，不会再收到 `finished`/`failed`。
 - `cancel()` 幂等：`Cancelling` 或终态时再次调用直接返回。
 - 取消**不产生**工具 `tool` 消息（03 §7.6）；未开始的工具调用直接回填 `ToolCancelled`（不经过 `toolCallStarted`，03 §7.4 约定）。
 
@@ -784,7 +784,7 @@ sequenceDiagram
 | 合并窗口 | 16 ms（≈60 Hz） | 单次定时器；首个增量到达时启动 |
 | 强制冲刷阈值 | 8 KiB | 单帧可能很大；超阈值立即冲刷，避免延迟与内存峰值 |
 | 配置开关 | 暂不开放 | YAGNI；若 UI 需要更低延迟，阶段 4 再评估（先量测） |
-| 终态前 | 强制冲刷 | 保证 `delta` 早于 `finished`/`failed`/`cancelled` |
+| 终态前 | `finished`/`failed` 强制冲刷；`cancelled` 丢弃待发 | 保证已发 `delta` 早于终态；取消后不再有 `delta`（N-09） |
 
 **背压（backpressure）边界**：
 
@@ -830,7 +830,7 @@ void RequestPrivate::flushDelta()
 
 ### 4.4 终态前 flush 与顺序
 
-- `finishWithResponse`/`finishWithError`/`finishWithCancelled` 统一先 `flushDelta()` 再发终态。
+- `finishWithResponse`/`finishWithError` 先 `flushDelta()` 再发终态；`finishWithCancelled` **丢弃**待发增量（取消后不再发 `delta`，N-09）再发 `cancelled()`；已发出的 `delta` 不可撤回。
 - 工具调用分片聚合完成时也先 `flushDelta()` 再发 `toolCallStarted`，保证用户先看到已生成文本。
 - 保证不变量：**所有 `delta` 拼接结果 == `finished(Response)` 的正文**（字段名以 01 为准；同一缓冲来源，不做二次拼接）；`failed` 时已发 `delta` 即部分结果，`failed(Error)` **不携带正文**（R-5）。
 - `started()` 最先（队列投递，但顺序上早于所有 `delta`）；`toolCall*`/`toolApprovalRequested` 与 `delta` 的相对顺序按解析/策略到达顺序；终态在最后。
@@ -1128,7 +1128,7 @@ move 语义：
 // Tests/TestRequestAsync.cpp（示意）
 #include <QtTest/QtTest>
 #include <QtCore/QPointer>
-#include <QtCore/QSignalSpy>
+#include <QtTest/QSignalSpy>
 
 #include <Axon/Client.h>
 #include <Axon/Session.h>
@@ -1175,7 +1175,7 @@ QTEST_GUILESS_MAIN(TestRequestAsync)   // 无 GUI：不需要 QApplication
 | A-01 | 流式成功 | 事件顺序与终态 | `send` 后立即 connect，`started` 仍恰 1 次且早于 `delta`；`delta` 拼接 == `Response` 正文；`finished` 1 次；终态后无信号 |
 | A-02 | 终态唯一 | 适配器重复 `onFinished` | `finished` 计数 1；无 `failed`/`cancelled` |
 | A-03 | 取消 | 取消路径 | `cancelled` 1 次；无 `finished`/`failed`；`delta` 不晚于 `cancelled` |
-| A-04 | 取消兜底 | provider 不确认取消 | `provider.cancelFallbackMs=200` 时，200 ms 量级内 `cancelled` 恰 1 次；有 critical 日志 |
+| A-04 | 取消兜底 | provider 不确认取消 | `provider.cancelFallbackMs=1000`（合法下限）时，约 900–3000 ms 内 `cancelled` 恰 1 次；有 critical 日志 |
 | A-05 | 总时长超时 | 核心域计时 | `requestTimeoutMs=200` 时 `failed(Timeout, detail=total)`；无 `finished` |
 | A-06 | 非流式 | 同源解析 | `RequestOptions.stream=false`：`started` → `finished`；公开 `delta` 0 次；`Response` 正文完整 |
 | A-07 | 终态后自动释放 | `deleteLater` | `QPointer` 在若干事件循环轮次后为空 |
@@ -1190,13 +1190,13 @@ QTEST_GUILESS_MAIN(TestRequestAsync)   // 无 GUI：不需要 QApplication
 | A-16 | 确认应答所有权 | `ToolApprovalReply` 生命周期 | `complete()` 两次只生效一次；完成/超时/取消后 reply 被 `deleteLater`；handler 不 delete 也不崩溃 |
 | A-17 | `started` 队列投递 | R-6 时序 | `QSignalSpy` 在 `send()` 之后创建仍收到 `started`；`send()` 栈内无公开信号 |
 
-假件复用 02/03 的设计：`Tests/fake/FakeLlmProvider.*`（`QTimer::singleShot(0)` 逐条投递，可"永不终态"）、`FakeHttpTransport.*`（可控分片喂原始字节）、`FakeTool.*`/`RecordingTool`（延迟/取消/线程记录）、`FakeApprovalHandler`（按脚本允许/拒绝/超时/重复应答，验证 R-10）。
+假件复用 02/03 的设计：`Tests/fake/FakeLlmProvider.*`（`QMetaObject::invokeMethod(context=sink, QueuedConnection)` 逐条投递，sink 先析构时未投递事件由 Qt 丢弃，可"永不终态"）、`FakeHttpTransport.*`（可控分片喂原始字节）、`FakeTool.*`/`RecordingTool`（延迟/取消/线程记录）、`FakeApprovalHandler`（按脚本允许/拒绝/超时/重复应答，验证 R-10）。
 
 ### 8.4 防 flaky（脆弱测试）规则
 
 1. 不 `sleep`、不依赖墙钟；超时用短值（50–200 ms）+ `QTRY_*`。
 2. 每个用例只跑一个事件循环；禁止嵌套 `processEvents`。
-3. 假件投递用 `singleShot(0)`，顺序确定；随机分片用固定种子。
+3. 假件投递顺序确定（`FakeLlmProvider` 用 `QMetaObject::invokeMethod(context=sink, QueuedConnection)` 逐条投递）；随机分片用固定种子。
 4. 终态后 `deleteLater` 的断言用 `QTRY_VERIFY(guard.isNull())`，不假设一轮事件循环就删。
 5. 跨线程用例的线程在 `cleanup` 里 `quit()` + `wait(5000)`；不使用 `terminate()`。
 6. 测试里的 `BlockingQueuedConnection` 只用于"在目标线程创建/销毁对象"，不用于等待业务结果。

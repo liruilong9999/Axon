@@ -362,6 +362,14 @@ struct Error
 - 核心域驱动循环：`assistant(tool_calls)` → 执行 → 追加 `tool` 消息 → 下一轮请求；达到 `maxToolRounds`（默认 5）仍有新的 `tool_calls` 时终止，报 `ErrorCode` 由 01 定义（`ToolLoopExceeded`）。
 - 本分册只保证**单次调用**的契约：入参已校验、结果格式固定、失败也是消息、取消能传播、线程安全。
 
+**执行器组件（ToolExecutor）契约**（阶段 3 评审 M-02 登记；文件路径见主文档 §11.1 的 `src/core/ToolExecutor.h`）：
+
+- 它是**内部组件**，不是公开端口：私有头、不导出、不进 `include/Axon/`，也不出现在公开 API 签名里。
+- 职责边界：**同步执行一次已通过校验与策略的工具调用** —— 填充 `ToolContext`（取消标志、围栏根、`callId`/`requestId`，通过 `Axon/Tool.h` 的 `friend class ToolExecutor;` 写私有字段）→ 调 `Tool::execute()` → 收口结果与异常（`catch (...)` 兜底为 `ToolExecutionFailed`），工具自己返回的错误码**原样保留**。
+- **不做宿主确认**：不创建 `ToolApprovalReply`、不调用 `ToolApprovalHandler`、不等待应答、不设确认超时。确认链路（含 `confirmationTimeoutMs` 的 1000 ms 下限、取消时 `deleteLater`、迟到应答丢弃）属于 Request/Client 层，用例为 04 §8.3 的 **A-16**（`lib/Tests/tst_approval.cpp`）。
+- 策略只做**拒绝拦截**：`DangerousCommandPolicy::Deny` 命中即 `ToolPolicyDenied` 且不执行；`AskHost`/`requireConfirmationForShell|Write` 由 Request 层先走确认，批准后执行器按"已获准"执行。
+- 线程池调度与串行化**不在执行器内**（见 7.1）：执行器只保证"一次调用"的同步语义，便于单测与复用。
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -486,9 +494,11 @@ flowchart TD
 
 围栏根 `workspaceRoot` 在 `Config::validate()` 时**规范化并校验**：必须绝对路径、必须存在、必须是目录、`QFileInfo::canonicalFilePath()` 非空；不满足 → `ConfigInvalidWorkspaceRoot`（配置失败，不是警告）。
 
-单次路径判定的算法（`PathGuard`，私有实现）：
+**例外：空串 = 「未配置」，不是「配置错误」**。`workspaceRoot == ""` 时 `Config::validate()` **通过**——`ConfigInvalidWorkspaceRoot` 只用于"非空但不是合法目录"的值（`Tests/tst_config.cpp` 已锁定该语义）。但此时围栏不可用：`PathGuard` 直接判定为不可用，`file_read` / `file_write` / `shell_exec` 三个内置工具**一律在执行入口失败为 `ToolPathInvalid`**（不读文件、不写文件、不启动子进程），见 2.3 的启用前提与 8.3 的 T-36。换句话说：空围栏不是"跳过安全检查"，而是"让依赖围栏的工具整体不可用"（fail-closed）。
 
-1. 空串、含 `\0` → `ToolPathInvalid`。
+单次路径判定的算法（`PathGuard`，私有实现；下列 1 的"空串"指**入参路径**，围栏根为空的情形见上一段）：
+
+1. 入参路径为空串或含 `\0` → `ToolPathInvalid`。
 2. 绝对路径 → 允许候选，但下一步必须落在根内；相对路径 → 拼到 `workspaceRoot` 之后。
 3. `QDir::cleanPath()` 做**词法折叠**（消掉 `.` 与 `..`）。
 4. `QFileInfo::canonicalFilePath()` 做**物理解析**（解开符号链接/junction）。目标不存在时（写场景），取**最近的已存在父目录**做 canonical，再把剩余路径段拼回去。
@@ -682,6 +692,18 @@ sequenceDiagram
 ```
 
 展示与应答分离（R-11）：`Request::toolApprovalRequested(const ToolCallInfo &)` 只用于界面提示，**不是应答通道**；应答唯一通道是 `ToolApprovalReply`。重复应答、超时后迟到的应答都只记一条 warning，不改变终态。
+
+阶段 3 用例（04 §8.3 **A-16**，落地在 `lib/Tests/tst_approval.cpp`）逐条锁定上表：
+
+| A-16 要点 | 断言 |
+| --- | --- |
+| 线程与载荷 | `toolApprovalRequested` 在 Client 线程发射；`ToolCallInfo` 的 `toolName`/`callId`/`requestId`/`reason`/`arguments` 正确 |
+| 允许 / 拒绝 | `complete(true)` → 工具恰执行 1 次；`complete(false)` → 不执行 + `ToolConfirmationDenied` |
+| 重复应答 | `complete()` 连调两次只生效一次，不重复执行、不崩溃 |
+| 超时 | `confirmationTimeoutMs` 取**合法下限 1000 ms**（见 5.5.1），不应答 → `ToolConfirmationTimeout`、未执行、reply 随后被 `deleteLater` |
+| 取消 | 等待确认期间 `Request::cancel()` → 终态 `cancelled`、reply 被 `deleteLater`、迟到 `complete()` 被忽略 |
+| 未挂 handler | `setToolApprovalHandler(nullptr)` → 立即 `ToolConfirmationDenied`（fail-closed） |
+| 跨线程送达 | 接收者在别的线程仍收到 `toolApprovalRequested`（`ToolCallInfo` 元类型按值传递） |
 
 #### 5.5.3 默认危险命令规则
 
@@ -969,7 +991,7 @@ client->setApiKey(QString::fromUtf8(key));
 
 | 情形 | 处理 | 理由 |
 | --- | --- | --- |
-| 字段缺失 | 用默认值 | 最小可用配置（`{}` 也能跑起来，只是没有任何工具） |
+| 字段缺失 | 用默认值（基底 = `Config::deepSeekDefaults()`，再逐字段覆盖） | 最小可用配置（`{}` 也能跑起来：模型/地址/超时与关闭思考的 `extraBody` 全部来自预设，工具仍全关） |
 | 类型错误 | **失败**，`ConfigInvalidType` | 静默纠正类型会掩盖配置错误 |
 | 数值越界 | **失败**，`ConfigInvalidRange`，`fieldPath` 指明字段 | 超硬上限必须让使用者知道，不能偷偷钳制 |
 | 枚举值非法 | **失败**，`ConfigInvalidValue` | 同上 |
@@ -981,6 +1003,8 @@ client->setApiKey(QString::fromUtf8(key));
 | `allowedTools` 里有未注册工具 | 警告，不失败 | 工具可能稍后由宿主注册 |
 
 版本兼容承诺：**值对象新增字段必须带默认值**（源码兼容）；JSON 字段只增不删不改语义；删字段或改语义时提升 `configVersion` 并在 example 侧做迁移（迁移代码归 example，不归库）。
+
+**`fromJson()` 的默认基底是 `Config::deepSeekDefaults()`，不是裸 `Config{}`**：空 JSON `{}` 解析出的 `provider.baseUrl`/`model`/`connectTimeoutMs`/`streamIdleTimeoutMs`/`maxRetries` 与 `provider.extraBody = {"thinking":{"type":"disabled"}}` 必须与预设逐字段相同（`lib/Tests/tst_config.cpp` 的 `fromJson_emptyObject_equalsDeepSeekDefaults` 已锁定该语义）；"默认关闭思考模式"这类语义由预设承载，不由 `fromJson` 另写一份。裸 `Config{}` 只携带**字段默认值**（内置工具全关、超时/阈值默认、`extraBody` 为空对象），**不是** DeepSeek 预设（见 6.2 的 `extraBody` 行与 `Axon/Config.h` 类注释）。
 
 ### 6.5 密钥处理
 
@@ -1091,13 +1115,15 @@ sequenceDiagram
 | 不依赖管理员权限 | 需要特权/平台特性的用例 `QSKIP`，并在报告里显式列出跳过项 |
 | 平台差异显式化 | 路径用例按 `QSysInfo::kernelType()` 分支断言；Windows 专有规则（ADS、设备名、短名）单独一组 |
 
+**超时值的例外**：宿主确认超时用例必须用 `ToolPolicy::confirmationTimeoutMs` 的**合法下限 1000 ms**（`ToolPolicy.h` 契约 1000～300000，见 5.5.1）。低于下限的值会被配置校验拒绝（`ConfigInvalidRange`），用例根本测不到确认链路；因此这一条用例耗时约 1 s，仍在 CTest 单用例 60 s 兜底内，不算"依赖墙钟"（断言用的是"≤ 5000 ms 有界"，不是精确耗时）。
+
 ### 8.2 假件（test double）
 
 | 假件 | 作用 | 覆盖点 |
 | --- | --- | --- |
 | `FakeTool` | 可脚本化返回：立即成功、延迟 N ms、检查取消标志后返回失败、抛异常（验证兜底） | 执行器、事件顺序、取消、超时、异常边界 |
 | `RecordingTool` | 记录被调用的参数与线程 ID | 线程亲和、参数传递、串行化 |
-| `FakeApprovalHandler` | 按脚本允许/拒绝/超时不应答 | 确认链路、超时降级 |
+| `FakeApprovalHandler` | 按脚本允许/拒绝/不应答/重复应答，并记录回调线程与 reply 是否已被释放（`QPointer` 观察） | 确认链路、超时降级、A-16 所有权 |
 | `FakeProvider` | 回放固定的 `tool_calls` 序列 | 端到端回路（不联网） |
 | 预置目录树 + 符号链接（平台支持时） | 供 `PathGuard` 用例使用 | 越界、符号链接逃逸 |
 
@@ -1121,22 +1147,33 @@ sequenceDiagram
 | T-14 | 原子写 | 写入中途失败（只读目录） | 目标文件保持原内容（`QSaveFile` 生效） |
 | T-15 | 非 UTF-8 | GBK 字节 | `ToolEncodingUnsupported` |
 | T-16 | BOM 处理 | UTF-8 BOM 文件 | 正常读取，内容不含 BOM |
-| T-17 | 危险命令判定 | 表驱动 20+ 条样本 | `deny` 档全部拒绝；`ask` 档全部请求确认 |
-| T-18 | 确认超时 | 需确认 + 不应答 + 100 ms 超时 | `ToolConfirmationTimeout`，未执行；reply 被 `deleteLater`（无泄漏，R-10） |
+| T-17 | 危险命令判定 | 表驱动 36 行样本（31 条危险 + 5 条无害反例） | `deny` 档全部拒绝；`ask` 档全部请求确认；无害命令不得误报 |
+| T-18 | 确认超时 | 需确认 + 不应答 + **1000 ms** 超时（`confirmationTimeoutMs` 合法下限） | `ToolConfirmationTimeout`，未执行；reply 被 `deleteLater`（无泄漏，R-10） |
 | T-19 | 无确认处理器 | 需确认且未挂接 handler | 立即 `ToolConfirmationDenied` |
 | T-20 | 确认重复应答 / 迟到应答 | `reply->complete()` 调两次；超时后再调一次 | 第二次与迟到者均忽略 + warning；不重复执行、不重复释放 |
 | T-21 | Shell 超时 | 长命令，超时 200 ms | `ToolTimeout`，进程树已终止（PID 不再存活） |
-| T-22 | Shell 输出上限 | 循环输出 1 MiB | 截断 + `meta.truncated=true`，无死锁（用例本身有 5 s 硬超时） |
+| T-22 | Shell 输出上限 | 循环输出远超上限（用例取 120 KiB / 上限 4 KiB） | 截断 + `meta.truncated=true`，无死锁（用例本身有 10 s 硬超时） |
 | T-23 | 环境变量隔离 | 宿主设 `DEEPSEEK_API_KEY=sk-test`，命令打印环境 | 输出不含该值 |
 | T-24 | 事件顺序 | 3 个 tool_calls，并发 2 | 回填顺序 = 请求顺序；Started/Finished 成对 |
 | T-25 | 取消 | 延迟工具 + `Request::cancel()`（及 `Session::cancelAll()`） | 100 ms 内收到 `ToolCancelled`；无 tool 消息回填 |
-| T-26 | 日志脱敏 | 开 debug 跑 T-07/T-23 | 日志中不出现密钥、绝对路径、命令原文 |
+| T-26 | 日志脱敏 | 开 debug 跑 T-07/T-23 | 日志中不出现密钥、绝对路径、命令原文。阶段 3 先锁"工具层日志不得出现文件内容/密钥/围栏绝对路径"（`tst_tools_file.cpp`）；Client 级 debug 日志回归需库内 `AxonLog`（阶段 4），留阶段 5 Harness 离线验证 |
 | T-27 | 配置校验 | 越界/类型错/未知字段/高版本/坏围栏/空密钥 | 依次：失败、失败、警告、失败、失败、首次请求前 `ConfigMissingApiKey` |
 | T-28 | 事件线程 | 记录回调所在线程 | 全部在 Client 线程 |
 | T-29 | 工具串行 | 同一工具连续两次调用（延迟 100 ms） | 第二次在第一次结束后才开始 |
 | T-30 | 注销后销毁 | 在途调用时 `isToolBusy` 为 true，注销后销毁 | 不崩溃；无新调用分发到已注销工具 |
 | T-31 | 工具循环上限 | `maxToolRounds=3`，模型持续返回 tool_calls | 第 3 轮后终止，错误码 `ToolLoopExceeded`（01 定义） |
 | T-32 | 跨线程误用 | 工作线程调 `setToolEnabled`/`registerTool`/`availableTools` | Debug 断言；Release 返回 false/空 + warning，错误码 `ConfigInvalid`，不崩溃 |
+
+阶段 3 增补（评审 M-03；编号延续本册，不改动 01/04 的 A 类编号）：
+
+| 编号 | 用例 | 输入 | 期望 |
+| --- | --- | --- | --- |
+| T-33 | `os_info` 元信息契约 | `OsInfoTool`（默认配置） | `name()=="os_info"`；描述非空；`parametersSchema()` = `{"type":"object","properties":{}}`（**不得省略** `properties`）；结果 `meta` 含 `os`/`version`/`arch`；默认不含主机名 |
+| T-34 | Shell 结果文本 | `shell_exec` 执行 `exit 3` | 命令结束即执行成功（`NoError`），文本含「退出码」与退出码值，模型据此判断成败 |
+| T-35 | 写文件缺父目录 | `createParentDirs=false` + `sub/dir/a.txt` | `ToolIoError`，不创建任何目录/文件；`createParentDirs=true` 时成功 |
+| T-36 | 空围栏 fail-closed | `workspaceRoot=""` 且启用 `file_read`/`file_write`/`shell_exec` | 一律 `ToolPathInvalid`（不给模型"读到当前目录"的意外能力） |
+
+确认应答所有权（`complete()` 只生效一次、超时/取消后 `deleteLater`、未挂 handler 立即拒绝、跨线程送达）是跨册用例 **A-16**（04 §8.3/§8.5），本册不重复编号，断言与本册 5.5.2 的所有权表一致，落地在 `lib/Tests/tst_approval.cpp`。
 
 ### 8.4 平台差异与跳过
 

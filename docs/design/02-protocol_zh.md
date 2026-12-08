@@ -251,7 +251,7 @@ sequenceDiagram
 
 1. 基础字段：`model`、`messages`、`stream`（取 `ChatRequest::stream`）。`stream=false` 时**不写** `stream_options`（DeepSeek 对"stream_options 无 stream"直接 400）。
 2. 采样字段：仅当调用方给了有效值才写（`maxTokens > 0`、`temperature >= 0`）；不写即用服务端默认，**不替用户填 0.7 之类魔法值**。
-3. `tools` 与 `tool_choice`：`tools` 非空才写；`tool_choice` 默认 `auto`（显式写，便于测试断言）。
+3. `tools` 与 `tool_choice`：**`tools` 非空才写两者**；`tools` 为空时既不写 `tools` 也不写 `tool_choice`（OpenAI/DeepSeek 对"没有 tools 的 tool_choice"直接 400）。有 tools 时 `tool_choice` 默认显式写 `auto`，便于测试断言。
 4. `extraBody`：核心域组装 `ChatRequest` 时已合并完成——先复制 `ProviderConfig::extraBody`（预设默认物化于此，如 `thinking`），再用 `RequestOptions::extraBody` 对**顶层键**浅覆盖（键名相同即覆盖，不做深合并：深合并的语义没人能猜准，且会掩盖配置错误，R-9）。适配器只把 `ChatRequest::extraBody` 原样并入请求体，不做二次合并、不区分厂商。
 
 序列化约束：
@@ -602,7 +602,7 @@ sequenceDiagram
 DeepSeek 明确要求：**请求携带 `tools` 时，历史中每轮 assistant 的 `reasoning_content` 必须回传，否则 400**（即使该轮没真正调用工具）。因此：
 
 - `ChatMessage` 保留 `reasoningContent`（2.1）。
-- 核心域构造历史时，assistant 消息的 `reasoningContent` **原样带回**；为空则不发该键。
+- 核心域构造历史时，assistant 消息的 `reasoningContent` **原样带回**；为空则不发该键；**请求不带 `tools` 时一概不发该键**（服务端只在该轮带工具时要求它，第三方网关会把未知消息字段当参数错误，见 P-17）。
 - 预设默认关闭思考模式，这条路径只在用户显式开启时生效；测试用假数据覆盖"带 reasoning_content 的历史"往返（P-17）。
 
 ---
@@ -695,7 +695,7 @@ DeepSeek 明确要求：**请求携带 `tools` 时，历史中每轮 assistant �
 直接实现 `LlmProvider` 端口，按脚本播放事件：
 
 - 构造时给一段脚本：`[onStreamStarted, onContentDelta("你"), onContentDelta("好"), onToolCalls(...), onFinished(Stop, usage)]`；另提供"非流式脚本"（单次 `onContentDelta(全文)` + `onFinished`）与"永不终态"脚本。
-- `sendChat` 用 `QTimer::singleShot(0)` 逐条投递，模拟异步；可指定"某条事件后报错"或"永不终态"（测超时/取消兜底/析构）。
+- `sendChat` 用 `QMetaObject::invokeMethod(context=sink, Qt::QueuedConnection)` 逐条投递，模拟异步（sink 先析构时未投递事件由 Qt 丢弃）；可指定"某条事件后报错"或"永不终态"（测超时/取消兜底/析构）。
 - 记录收到的 `ChatRequest` 快照，供断言"核心域组装的请求是否正确"（含 `stream` 标志与 `extraBody` 合并结果）。
 - 用途：验证 Client / Session / 工具循环 / 取消 / 终态唯一性，与协议完全解耦。
 
@@ -732,15 +732,15 @@ public:
 | 注入超限载荷（缓冲或单事件 > 1 MiB） | `ParseError` + `abort` |
 | 记录 `spec`（URL / 头 / 体） | 断言请求体字段、鉴权头、baseUrl 拼接 |
 | 记录 `abort` 调用 | 断言取消与超时确实断连 |
-| 永不回调（静默） | 测空闲超时（配小值 50 ms） |
+| 永不回调（静默） | 测空闲超时（配字段合法下限 `1000 ms`，见 7.3 与 `ProviderConfig::streamIdleTimeoutMs` 范围 1000–600000） |
 
 ### 8.3 测试清单（阶段 3 直接照抄）
 
 | 编号 | 用例 | 断言要点 |
 | --- | --- | --- |
 | P-01 | 请求体组装 | `model/messages/tools/stream` 正确；未设的采样字段**不出现**；`stream=false` 时**不带** `stream_options` |
-| P-02 | baseUrl 规范化（4 种写法） | 请求 URL 与 3.4 表一致；非法 scheme/远程明文 http → `ConfigInvalidValue` + `fieldPath` |
-| P-03 | 鉴权头 | 有 key → `Bearer`；`extraHeaders` 覆盖；无 key → `ConfigMissingApiKey` 且不发请求 |
+| P-02 | baseUrl 规范化（4 种写法） | 请求 URL 与 3.4 表一致；非法 scheme/远程明文 http → 适配器 `sendChat` 返回 0、**不发请求、不回调**，核心域以 `ConfigInvalidValue` + `fieldPath="provider.baseUrl"` 报错 |
+| P-03 | 鉴权头 | 有 key → `Bearer`；`extraHeaders` 覆盖；无 key → 适配器 `sendChat` 返回 0、**不发请求、不回调**，核心域以 `ConfigMissingApiKey` 报错 |
 | P-04 | 1 字节切片流 | 中文/emoji 不出现 U+FFFD；增量拼接等于原文 |
 | P-05 | 注释与空行 | `: keep-alive` 不产生事件；连续空行不产生空 delta |
 | P-06 | `[DONE]` 与 `finish_reason` 收尾 | 两种正常结束都只 `onFinished` 一次 |
@@ -751,9 +751,9 @@ public:
 | P-11 | 401 错误体 | `AuthFailed`、message 来自 `error.message`、不含密钥 |
 | P-12 | 流式请求收到 `application/json` | 降级为非流式，合成一次 delta + finished |
 | P-13 | 取消 | `cancel` 后 `abort` 被调用，终态为 `onCancelled` 且仅一次 |
-| P-14 | 空闲超时（50 ms） | `Timeout`（`detail=idle`），`abort` 被调用 |
+| P-14 | 空闲超时（1000 ms，字段合法下限） | `Timeout`（`detail=idle`），`abort` 被调用；`streamIdleTimeoutMs` 范围 1000–600000，故不取原稿 50 ms |
 | P-15 | 非流式成功 | 适配器恰好一次 `onContentDelta(全文)` + `onFinished`；usage 全字段正确 |
-| P-16 | 线程误用 | 跨线程 `sendChat` 返回 0、**无 sink 回调**、中文 warning；核心域报 `ConfigInvalid` |
+| P-16 | 线程误用 | 跨线程 `sendChat` 返回 0、**无 sink 回调**、中文 warning；核心域报 `ConfigInvalid`。Debug 构建按 2.3 允许 `Q_ASSERT` 中止，测试在 Release 语义下断言 |
 | P-17 | 思考模式 + tools 历史 | 请求体含 `reasoning_content`；不带 tools 时不发该键 |
 | P-18 | 队列投递 | 事件在 `sendChat` 返回后才到；sink 析构后未投递事件不崩（context object 语义） |
 | P-19 | 单层 1 MiB 上限 | 缓冲超限与单事件超限都 `ParseError` + `abort` |

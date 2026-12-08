@@ -231,7 +231,12 @@ struct AXON_EXPORT Config
      * @param[out] error    失败原因（字段级错误带 `fieldPath`），可为 nullptr。
      * @param[out] warnings 不影响加载的告警（未知字段、稍后注册的工具名等），可为 nullptr。
      * @return true 成功；false 失败并填 `error`（类型/范围/枚举/版本等）。
-     * @note 字段缺失用默认值；未知字段忽略并追加 warning（向前兼容）。
+     * @note **默认基底是 `deepSeekDefaults()`，不是裸 `Config{}`**：先取预设，再用 JSON 里
+     *       出现的字段逐项覆盖；JSON 缺失的字段保持预设值（`baseUrl`/`model`/超时/
+     *       `extraBody = {"thinking":{"type":"disabled"}}` 等）。因此 `{}` 解析出的配置与
+     *       `deepSeekDefaults()` 逐字段相同（默认关闭思考模式等语义由预设决定，
+     *       见 `lib/Tests/tst_config.cpp` 的 `fromJson_emptyObject_equalsDeepSeekDefaults`）。
+     * @note 未知字段忽略并追加 warning（向前兼容）；类型/范围/枚举错误一律失败，不做静默钳制。
      */
     static bool fromJson(const QJsonObject &json, Config *out,
                          Error *error, QStringList *warnings);

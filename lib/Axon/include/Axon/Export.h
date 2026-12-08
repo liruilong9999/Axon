@@ -16,13 +16,33 @@
  * `__attribute__((visibility("default")))`，配合 `-fvisibility=hidden`
  * 实现「默认隐藏、仅导出标注符号」（01 分册 §5.4）。
  *
- * 哪些类型要加 AXON_EXPORT（m-14 裁决）：
- * - **要加**：① 有方法在库内 `.cpp` 定义的类型——动态库模式下使用方需要 `dllimport` 才能解析到符号；
- *   ② 需要跨库 **RTTI / 多态**的类型——`dynamic_cast`、`typeid`、虚调用跨 DLL 边界时 vtable/typeinfo 必须导出。
- *   本库当前三个：`ProviderConfig`（`setApiKey`/`apiKey`/`toJson` 在 `.cpp`）、
- *   `ILlmSink` 与 `LlmProvider`（库外实现、跨库多态）。
- * - **不加**：纯 header-only 值类型（成员与实现都在头内，如 `Types.h` / `Error.h` 的值类型）。
- *   对它们加导出只有噪声，还会牵出 MSVC C4251 一类告警；动态库模式下使用方照样能内联构造与复制。
+ * 导出判据与现状（N-01 裁决；与仓库中 13 个公开头的实际标注一致）：
+ *
+ * **判据**：类型含「库内 `.cpp` 定义的方法」或「需要跨库 RTTI / 多态」（vtable、typeinfo 必须跨 DLL 可见）时导出；
+ * 纯 header-only 且不做跨库类型识别的类型**不导出**（导出宏对它们只有噪声，还会牵出 MSVC C4251 告警）。
+ *
+ * **当前加 `AXON_EXPORT` 的类型（9 个）+ 自由函数（1 个）**：
+ *
+ * | 头文件 | 类型 / 函数 | 导出理由 |
+ * | --- | --- | --- |
+ * | `Version.h` | `version()`（自由函数，非类型） | 库内 `.cpp` 定义；静态库展开为空不影响，动态库必须标 `AXON_EXPORT` 才能解析符号 |
+ * | `Error.h` | `Error` | 值类型，但 `isError()` / `toString()` 在库内 `.cpp` 定义 |
+ * | `Config.h` | `Config` | `deepSeekDefaults` / `fromJson` / `validate` / `toJson` 在库内 `.cpp` 定义 |
+ * | `ProviderConfig.h` | `ProviderConfig` | `setApiKey` / `apiKey` / `toJson` 在库内 `.cpp` 定义 |
+ * | `LlmProvider.h` | `ILlmSink` | 构造/析构在库内 `.cpp`；适配器跨 DLL 调用其虚函数 |
+ * | `LlmProvider.h` | `LlmProvider` | 库外实现、核心域跨 DLL 多态调用；`dynamic_cast` 需要导出的 typeinfo |
+ * | `Client.h` | `Client` | QObject 门面，全部方法在库内 `.cpp` 定义 |
+ * | `Session.h` | `Session` | QObject，全部方法在库内 `.cpp` 定义 |
+ * | `Request.h` | `Request` | QObject，全部方法在库内 `.cpp` 定义 |
+ * | `Tool.h` | `ToolContext` | pimpl，构造/析构与访问器在库内 `.cpp` 定义（R-13） |
+ *
+ * **当前不导出**：
+ * - `Types.h` 的纯值类型（`ToolCall` / `ToolSpec` / `ChatMessage` / `ChatRequest` / `TokenUsage` / `Response`、枚举）：
+ *   成员与实现都在头内，无库内方法、无跨库类型识别需求。
+ * - `ToolPolicy.h` 的 `ToolPolicy`、`Tool.h` 的 `ToolApprovalHandler` / `ToolApprovalReply`：纯虚接口/纯值类型，
+ *   成员与实现都在头内，当前无库内定义方法。
+ * - 注意：`Tool`（纯虚端口）当前**也未加**导出——虚拟调用按 vtable 偏移即可工作，不依赖导出；
+ *   若将来需要跨 DLL `dynamic_cast< Tool * >` / `typeid`，那时再补（口径归 03 分册与评审）。
  */
 #ifndef AXON_EXPORT_H
 #define AXON_EXPORT_H

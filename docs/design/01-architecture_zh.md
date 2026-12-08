@@ -577,6 +577,10 @@ target_link_libraries(my_app PRIVATE Axon::Axon)
 | `<QtCore/QtGlobal>` | `Q_DECLARE_FLAGS`、`Q_UNUSED` 等 |
 | `<QtCore/QExplicitlySharedDataPointer>` | 值类型隐式共享（如 `ChatMessage`） |
 
+**include 预算（N-02 裁决，统一口径）**：每个公开头直接 include 的 Qt 模块头 **≤ 6 个**，
+按 include-what-you-use 执行——只 include 真正用到的头，**不得为凑数删除必要的 include**，
+也不得以"预算内"为由堆砌无关头。04 分册 §1.2 的旧"≤4"由此同步放宽为 ≤6（04 由异步分册维护者改）。
+
 ### 5.2 禁止清单
 
 | 禁止 | 替代写法 |
@@ -647,7 +651,7 @@ private:
 
 1. **ABI 隔离**：私有数据放 `.cpp`，加字段不改变公开类布局；`Config` 之外的公开类都走 pimpl。
 2. **依赖隔离**：`QNetworkAccessManager`、`QProcess` 等类型不出现在公开头，使用方编译单元不会被动拉入 QtNetwork。
-3. **编译时间**：公开头只 2～3 个 QtCore include，使用方改内部实现不触发全量重编。
+3. **编译时间**：公开头只 include 少量 QtCore 头（预算 ≤6，见 §5.1），使用方改内部实现不触发全量重编。
 4. **强制边界**：私有头只存在于 `src/`，想"顺手 include 内部实现"的路径被物理阻断。
 5. **Qt 惯例**：`Q_DECLARE_PRIVATE`/`Q_D` 是 Qt 自身做法，`moc` 与信号槽不受影响。
 
@@ -691,7 +695,7 @@ public:
 | 适配器不互引 | `src/adapter/protocol` 不得 include `src/adapter/net` 私有头 | 是 |
 | 异常收口 | 人工评审 + 公共函数 `noexcept` 标注检查 | 评审项 |
 
-这些检查在阶段 2 以 CTest 用例形式存在（`lib/Tests/check_public_headers.cmake`），使"仅 QtCore"从文档口号变成可执行约束。
+这些检查以可执行形式存在：脚本 `lib/Axon/cmake/CheckPublicHeaders.cmake`（由 `AxonGuards` 目标与 CTest 用例 `axon_public_headers` 共用），自包含由 CMake 的 `AxonHeaderHygiene` 目标逐头单独编译，使"仅 QtCore"从文档口号变成可执行约束。
 
 ---
 
@@ -705,6 +709,7 @@ lib/
 ├─ Axon.pro                                  -  qmake 占位（阶段 2 不动，见 8.3）
 ├─ Axon/
 │  ├─ CMakeLists.txt                         ②  目标 Axon + 别名 Axon::Axon + 守卫脚本挂载
+│  ├─ cmake/CheckPublicHeaders.cmake         ②  公开头/分层守卫脚本（AxonGuards 与 CTest 共用）
 │  ├─ include/Axon/                          ②  公开头（仅 QtCore，共 13 个）
 │  │  ├─ Export.h                                导出宏
 │  │  ├─ Version.h                               版本宏与 version()
@@ -739,11 +744,11 @@ lib/
 │        ├─ AxonLog.cpp/.h  ThreadCheck.cpp/.h  MetaTypes.cpp/.h
 │        └─ Version.cpp
 ├─ Tests/                                    ③  QtTest 单元测试
-│  ├─ CMakeLists.txt
+│  ├─ CMakeLists.txt                             每个 tst_*.cpp 一个目标 + add_test
 │  ├─ tst_config.cpp  tst_error.cpp  tst_request_state.cpp
 │  ├─ tst_sse.cpp  tst_tool_registry.cpp  tst_tools_file.cpp
-│  ├─ fake/FakeLlmProvider.cpp/.h  FakeHttpTransport.cpp/.h
-│  └─ check_public_headers.cmake                 仅 QtCore / 自洽 / 分层守卫
+│  ├─ fake/FakeLlmProvider.cpp/.h  FakeHttpTransport.cpp/.h  FakeTool.cpp/.h
+│  └─ consumers/addsub  consumers/findpkg        A9 消费者样例（独立工程，不参与主构建）
 └─ Example/                                  ⑤  示例（应用级组合根）
    ├─ CMakeLists.txt
    ├─ common/ExampleConfig.cpp/.h                 读 config.json + 环境变量 → Config
@@ -761,6 +766,7 @@ lib/
 - `src/internal/` 不暴露给适配器以外；工具适配器需要日志时用 `internal/AxonLog.h`。
 - 测试与示例**不得** include `src/` 之外的东西；`FakeLlmProvider`/`FakeHttpTransport` 属于仓库内测试资产，随 Tests 目录存在。
 - 文件级清单以主文档 §11.1 为唯一口径（02 §10、03 的文件提及仅作上下文）；本文只锁定目录分层与阶段归属。
+- 公开头/分层守卫脚本在 `lib/Axon/cmake/CheckPublicHeaders.cmake`（②），**不在** `lib/Tests/`；Tests 目录只放测试与 A9 消费者样例（`consumers/`）。
 
 ---
 
@@ -859,7 +865,7 @@ sequenceDiagram
 - A3：终态唯一且只发一次；终态后自动 `deleteLater`，使用方持有裸指针仅在终态前有效。
 - A4：不在持锁状态下回调使用方代码（避免使用方在槽里 `delete` 导致死锁/重入）。
 - A5：信号参数全部是值类型（`QString`、`Error`、`Response`），不传内部指针；跨线程连接需要 `qRegisterMetaType` 的注册在 `Client::create` 内完成（幂等）。
-- A6：流式增量由核心域合并后再发信号（04 §4.3：16 ms 窗口 / 满 8 KiB 立即冲刷 / 终态前强制冲刷）；更复杂的背压与丢弃策略不做（Qt 网络无 pushback，丢弃会造成文本缺失）。
+- A6：流式增量由核心域合并后再发信号（04 §4.3：16 ms 窗口 / 满 8 KiB 立即冲刷 / finished、failed 前强制冲刷、cancelled 丢弃待发增量）；更复杂的背压与丢弃策略不做（Qt 网络无 pushback，丢弃会造成文本缺失）。
 - A7：工具调用同样终态唯一：每个 `toolCallStarted` 必配一个 `toolCallFinished`；取消计为 `toolCallFinished` 且 `error.code == ToolCancelled`（与 04 §2.2、03 §7.4 一致）。
 - A8：`started()` 必须经事件队列投递（`invokeMethod`/`singleShot(0)`），不得在 `send()` 栈内同步发射；保证 `QSignalSpy` 与"send 后 connect"都能收到（R-6）。
 - A9：`failed(Error)` 不携带正文；部分结果由已发射的 `delta` 累加得到（R-5），`StreamInterrupted` 的 message 提示以 delta 为准。

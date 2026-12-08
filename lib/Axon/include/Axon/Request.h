@@ -11,7 +11,8 @@
 #include <QtCore/QJsonObject>
 #include <QtCore/QObject>
 #include <QtCore/QScopedPointer>
-#include <QtCore/QStringList>  // 别名 QList<QString>，已带入 QString；直接 include 的 Qt 头共 4 个
+#include <QtCore/QString>
+#include <QtCore/QStringList>
 
 #include <Axon/Error.h>
 #include <Axon/Export.h>
@@ -57,7 +58,8 @@ struct RequestOptions
  * “send 后立即 connect”不会丢信号；started 早于所有 delta 与终态。
  *
  * 取消：cancel() 先在内部置位取消标志（公开 State 仍为 Running），再异步中断
- * 底层连接；取消是独立终态 cancelled()，不携带 Error；取消后不再有 delta。
+ * 底层连接；取消是独立终态 cancelled()，不携带 Error；取消后不再发射 delta
+ * （待发增量直接丢弃），已发出的 delta 不可撤回（作为部分结果保留）。
  * 取消动作在干净的事件循环轮次执行，因此可在 delta 槽里安全调用。
  */
 class AXON_EXPORT Request : public QObject
@@ -101,7 +103,8 @@ public:
      * @brief 取消请求：内部取消中，公开 State 仍为 Running，终态为 cancelled。
      * @note 置位取消标志后异步中断底层连接（不在本调用栈内等终态）。
      *       幂等：取消中或终态后再次调用直接返回。取消是独立终态 cancelled()，
-     *       不携带 Error；取消后不再有 delta。取消动作在干净的事件循环轮次执行。
+     *       不携带 Error；取消后不再发射 delta（待发增量在终态前丢弃，已发出的
+     *       不可撤回）。取消动作在干净的事件循环轮次执行。
      *       删除 Request（delete/deleteLater）等价于取消；不要在信号槽中直接 delete。
      */
     void cancel();
@@ -125,6 +128,7 @@ signals:
      * @brief 正文增量（已合并、顺序保证、不丢字）。
      * @param[in] text 新增文本片段；值类型、不转移所有权。
      * @note 次数 0..N；仅 RequestOptions::stream=true 时发射；非流式不发。
+     *       取消后不再发射新的 delta（已发出的不可撤回，见 04 分册 §2.2）。
      */
     void delta(const QString &text);
 
@@ -172,6 +176,7 @@ signals:
     /*!
      * @brief 取消终态：使用方 cancel() 且回合终止；不携带 Error。
      * @note 终态，至多 1 次；发射后 Request 自动 deleteLater()。
+     *       取消后不再发射 delta；已发出的 delta 不可撤回，作为部分结果保留。
      */
     void cancelled();
 
