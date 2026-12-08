@@ -163,7 +163,7 @@ public:
 
     ~Request() override;          ///< 必须在 .cpp 定义，见 1.5 的坑 1
     State state() const;
-    bool isFinished() const;      ///< 任一终态返回 true
+    bool isActive() const;        ///< Created 或 Running（终态后 false）
     void cancel();                ///< 幂等；终态后无效
 
 signals:

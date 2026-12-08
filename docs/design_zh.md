@@ -455,7 +455,7 @@ public:
     bool registerTool(Tool *tool, Error *error = nullptr);
     bool unregisterTool(const QString &name, Error *error = nullptr);
     bool setToolEnabled(const QString &name, bool enabled);
-    QList<ToolSpec> availableTools() const;
+    QList<ToolSpec> availableTools() const;   ///< 当前可用（已注册 + 已启用 + 未被配置排除，即将暴露给模型的集合）
     bool isToolBusy(const QString &name) const;
 
     // 安全与密钥
@@ -472,6 +472,10 @@ private:
 };
 ```
 
+> `availableTools()` 返回**当前可用集合**（已注册 + 已启用 + 未被 `tools.disabled` 排除），
+> 与即将发给模型的 `tools` 字段一致；v1 **不新增** `registeredTools()`。宿主若需要"全量已注册列表"，
+> 由宿主自己记录注册过的工具名，或按配置里的 `disabled` 推导（03 §4.2）。
+
 ```cpp
 // Axon/Session.h
 class AXON_EXPORT Session : public QObject {
@@ -479,6 +483,7 @@ class AXON_EXPORT Session : public QObject {
     Q_DECLARE_PRIVATE(Session)
     Q_DISABLE_COPY(Session)
 public:
+    ~Session() override;   ///< 析构在 .cpp 定义（QScopedPointer 需要完整类型，R-13）
     QString id() const;
     QList<ChatMessage> messages() const;               ///< 便于宿主序列化/回放
     void setMessages(const QList<ChatMessage> &messages);
@@ -513,10 +518,11 @@ class AXON_EXPORT Request : public QObject {
 public:
     enum class State { Created, Running, Finished, Failed, Cancelled };  ///< 对外状态
 
+    ~Request() override;     ///< 析构在 .cpp 定义（QScopedPointer 需要完整类型，R-13）
     QString id() const;
     State state() const;
     bool isActive() const;   ///< Created 或 Running
-    void cancel();           ///< 同步置位、异步中断；终态为 cancelled()
+    void cancel();           ///< 同步置位取消标志、异步中断；取消中对外 State 仍为 Running（Cancelling 是内部过渡态），终态为 cancelled()
 
 signals:
     void started();
@@ -934,7 +940,7 @@ target_compile_definitions(Axon PRIVATE AXON_BUILDING_LIBRARY)
 ```
 
 - 默认 `STATIC`，`-DAXON_SHARED=ON` 或 `BUILD_SHARED_LIBS=ON` 切动态库；`AXON_EXPORT` 封装 `__declspec(dllexport/import)` 或 visibility 属性。
-- 安装导出：`install(TARGETS Axon EXPORT AxonTargets ...)` + `AxonConfig.cmake`（含 `find_dependency(Qt5 5.12 COMPONENTS Core)`）；`src/` 不安装。
+- 安装导出：`install(TARGETS Axon EXPORT AxonTargets ...)` + `AxonConfig.cmake`（含 `find_dependency(Qt5 5.12 COMPONENTS Core Network)`——**Network 必须一起 `find_dependency`**，否则静态库 INTERFACE 的 `$<LINK_ONLY:Qt5::Network>` 会让消费者在生成阶段报"target Qt5::Network not found"）+ `AxonConfigVersion.cmake`（`write_basic_package_version_file`，同主版本兼容，`find_package(Axon 0.1)` 可解析）；`src/` 不安装。
 
 ### 9.3 最小接入 6 步
 
@@ -996,14 +1002,17 @@ lib/
 ├─ CMakeLists.txt                        ②  入口：选项、子目录、安装导出
 ├─ Axon/
 │  ├─ CMakeLists.txt                     ②  目标 Axon + 别名 + 守卫挂载
+│  ├─ cmake/CheckPublicHeaders.cmake     ②  公开头/分层守卫脚本（AxonGuards 目标与 CTest 用例共用）
 │  ├─ include/Axon/                      ②  13 个公开头（仅 QtCore）
 │  │  ├─ Export.h Version.h Types.h Error.h
 │  │  ├─ ProviderConfig.h Config.h ToolPolicy.h Tool.h
 │  │  ├─ LlmProvider.h Client.h Session.h Request.h Axon.h
 │  └─ src/
+│     ├─ core/                                   ②  阶段 2 只有桩：构造/析构/空实现，无业务逻辑
+│     │  ├─ Client.cpp  Session.cpp  Request.cpp  ToolContext.cpp       ②
+│     │  ├─ private/Client_p.h  Session_p.h  Request_p.h  ToolContext_p.h  ②
+│     │  └─ （阶段 4 新增）Conversation/ToolLoop/ContextCompactor/Config/Error/Types.cpp、private/ToolRegistry.h  ④
 │     ├─ composition/DefaultComposition.cpp      ④  唯一 new 适配器的 TU
-│     ├─ core/                                   ④  Client/Session/Request/Conversation/ToolLoop/ContextCompactor/Config/Error/Types
-│     │  └─ private/                             ④  *_p.h、ToolRegistry.h
 │     ├─ adapter/protocol/                       ④  OpenAiCompatibleProvider、SseParser、JsonCodec、DeepSeekPreset、ErrorMapper
 │     ├─ adapter/net/                            ④  IHttpTransport.h、QtNetworkTransport
 │     ├─ adapter/tools/                          ④  OsInfoTool、FileReadTool、FileWriteTool、ShellExecTool、PathGuard、ShellCommandGuard、ToolPolicyImpl
@@ -1012,13 +1021,14 @@ lib/
 │  ├─ CMakeLists.txt                             ③
 │  ├─ tst_config / tst_error / tst_sse / tst_request_state
 │  ├─ tst_tools_file / tst_tools_shell / tst_tool_policy / tst_async
-│  ├─ fake/FakeLlmProvider、FakeHttpTransport、FakeTool
-│  └─ check_public_headers.cmake                 ③  守卫
+│  └─ fake/FakeLlmProvider、FakeHttpTransport、FakeTool
 └─ Example/
    ├─ common/ExampleConfig.cpp/.h                ⑤  读 config.json + env → Config
    ├─ Chat/ Tool/ ToSoftware/ Harness/           ⑤  四场景示例（Harness 可离线）
    └─ config.example.json                        ⑤  示例配置（密钥留空）
 ```
+
+> 阶段 2 实际落地与上表的对应：13 个公开头齐全；`src/core` 只有 4 个桩 `.cpp` 与 4 个 `_p.h`（其余标 ④ 的留给阶段 4）；公开头/分层守卫脚本在 `lib/Axon/cmake/CheckPublicHeaders.cmake`（②，**不在** `lib/Tests/`；Tests 阶段只加调用它的 CTest 用例）；`AxonConfig.cmake`/`AxonConfigVersion.cmake` 由 CMake 生成到构建目录，随安装一同导出。
 
 ### 11.2 验收标准（阶段 2）
 
@@ -1038,6 +1048,12 @@ lib/
 | A12 | 示例骨架目录就位（可离线占位） | 检查 |
 
 **阶段 2 只做骨架**：头文件 + pimpl 桩 + CMake + 守卫；功能实现留阶段 4，测试留阶段 3，示例见阶段 5。
+
+**A4 / A9 的阶段 2 状态（显式记录，不静默跳过）**：
+
+- **A4（公共 API 无 `throw`、边界 `catch(...)` 桩）**：阶段 2 的 `.cpp` 只有构造/析构/空实现，没有"公共入口函数体"可收口，因此**本阶段不落 catch 桩**。延后到**阶段 4**：实现协议、工具与核心域时，每个公共入口统一 `try { ... } catch (...) { → InternalError }`（01 分册 E2），并在阶段 3 增加"公共 API 不抛异常"的用例锁死。阶段 2 只验"没有 `throw`"（静态扫描）。
+- **A9（消费者样例：`add_subdirectory` 与 `find_package` 各一份）**：延后到**阶段 3**（在 `lib/Tests/` 下加两个最小消费者工程；判据是"配置阶段通过"）。依赖条件是本阶段已就位的导出骨架（`AxonConfig.cmake` 含 `Core+Network` 的 `find_dependency`、`AxonConfigVersion.cmake`、`AxonTargets.cmake`）与**可构建环境**——当前仓库无编译器与 Qt 套件，无法验证，故不标"已通过"。
+- A8（构建）维持原判：**无环境记"未编译验证"，不得记为通过**。
 
 ---
 
@@ -1067,6 +1083,7 @@ lib/
 | Q-3 | 是否提供同步封装（`Axon/Sync.h`） | 有 CLI/脚本使用方时 |
 | Q-4 | 动态库 ABI 承诺是否收紧（值类型 pimpl 化） | 若动态库成为主交付方式 |
 | Q-5 | 重试封装是否内置（当前只给 `retryable`/`retryAfterMs`） | 实测限流频繁时 |
+| Q-6 | 阶段 2 复评残留 N-01～N-09（导出判据表、include 预算、ToolExecutor 登记、取消后 delta 语义等，均非阻塞） | 阶段 3 首个补丁 |
 
 ### 12.3 分册冲突裁决记录
 

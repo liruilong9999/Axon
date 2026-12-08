@@ -10,7 +10,7 @@
 - 关键能力：非流式/流式对话、工具调用（内置操作系统识别/文件读/文件写/Shell 执行，默认全关）、上下文压缩、异步事件。
 - 硬边界：**公开头文件只依赖 QtCore**；库内零全局状态（不读文件、不读环境变量、无单例）；不引入第三方依赖。
 
-**当前状态（阶段 1 已评审）**：只有文档与空骨架（各级 `CMakeLists.txt`、`Axon.pro` 为空），**没有实现、未编译验证**。阶段 1 设计已通过独立评审，进入阶段 2（接口骨架）→ 3（Tests）→ 4（实现）→ 5（Example）。
+**当前状态（阶段 2 接口骨架已评审通过）**：13 个公开头（仅 QtCore）、核心域 pimpl 桩（Client/Session/Request/ToolContext）、CMake 构建与安装导出骨架、公开头/分层守卫脚本均已就位；**没有业务实现、未编译验证**（仓库无 C++ 编译器与 Qt 套件）。进入阶段 3（Tests）→ 4（实现）→ 5（Example）。
 
 ## 2. 仓库结构
 
@@ -27,9 +27,9 @@ Axon/
 │  │  ├─ 03-tools-config_zh.md    工具清单、启用禁用、安全、配置字段
 │  │  └─ 04-qt-async_zh.md        信号、线程、流式合并、生命周期
 │  ├─ Axon_zh.md            中文说明（历史文档，目录/路线图随设计更新）
-│  └─ api_zh.md             API 契约（占位，待由阶段 2 头文件回填）
+│  └─ api_zh.md             API 索引（阶段 2 已按 13 个公开头回填）
 └─ lib/                      可构建工程（qmake 入口为占位）
-   ├─ CMakeLists.txt         构建入口（阶段 2 填充）
+   ├─ CMakeLists.txt         构建入口（阶段 2 已落盘；未编译验证）
    ├─ Axon.pro               qmake 占位（不承诺支持）
    ├─ Axon/                  库本体（include/Axon 公开头 + src 私有实现）
    ├─ Tests/                 单元测试（QtTest，阶段 3）
@@ -147,7 +147,7 @@ cmake --build lib/build --config Debug -- /m
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
 | 1 | 设计文档（主文档 + 四份分册） | 完成，已评审 |
-| 2 | 接口骨架（头文件 + pimpl 桩 + CMake + 守卫） | 下一步 |
+| 2 | 接口骨架（13 公开头 + pimpl 桩 + CMake + 守卫） | 完成，已评审（未编译验证） |
 | 3 | Tests（QtTest、假件、三层兜底） | 未开始 |
 | 4 | 实现（协议、工具、线程、核心域） | 未开始 |
 | 5 | Example（Chat/Tool/ToSoftware/Harness） | 未开始 |

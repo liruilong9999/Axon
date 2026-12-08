@@ -320,7 +320,7 @@ struct Error
 | 注册 | `bool registerTool(Tool *tool, Error *error = nullptr)` | 名称非法、重名、保留前缀（`axon.`）→ false；**不接管所有权** |
 | 注销 | `bool unregisterTool(const QString &name, Error *error = nullptr)` | 内置工具也允许注销；不等待在途调用（见 3.1.3） |
 | 开关 | `bool setToolEnabled(const QString &name, bool enabled)` | 保留实现但不可见、不可调用 |
-| 查询 | `QList<ToolSpec> availableTools() const` | 返回**当前可用**工具的中立描述 |
+| 查询 | `QList<ToolSpec> availableTools() const` | 返回**当前可用**工具的中立描述；"当前可用" = 已注册 ∧ 已启用 ∧ 未被配置排除（`tools.disabled` / `policy.allowedTools`），与请求 `tools` 字段同一口径 |
 | 忙判定 | `bool isToolBusy(const QString &name) const` | 有在途调用时为 true，供宿主安全销毁对象 |
 
 `ToolSpec` 是协议与工具共用的值类型，**唯一定义在 `Axon/Types.h`**（R-1，`ChatRequest.tools` 也用它）。本册只约定它的字段语义，不重复定义结构：
@@ -411,18 +411,20 @@ sequenceDiagram
 ```cpp
 // 注册自定义工具（宿主自己的业务能力，对象由宿主持有）
 QScopedPointer<MyQueryTool> queryTool(new MyQueryTool);
-client.registerTool(queryTool.data());
+client->registerTool(queryTool.data());
 
-// 运行中关掉一个工具；下一个请求起不再暴露
-client.setToolEnabled("shell_exec", false);
+// 运行中启用/禁用工具；下一个请求组装起生效（被禁用者不再进入 tools 字段）
+client->setToolEnabled("shell_exec", false);
+client->setToolEnabled("file_read", true);
 
 // 彻底移除（确保没有在途调用后再销毁对象）
-client.unregisterTool("shell_exec");
+client->unregisterTool("shell_exec");
 ```
 
 语义约定：
 
 - **线程亲和（R-7）**：`registerTool`/`unregisterTool`/`setToolEnabled`/`availableTools`/`isToolBusy` 与 `setApiKey`/`setToolApprovalHandler` 一样**只能在 Client 线程调用**。跨线程属于使用方误用：Debug 断言；Release 下返回 `false`（查询类返回空列表）并记中文 warning，不静默排队，错误码 `ConfigInvalid`。
+- **"当前可用"的定义**：已注册 ∧ 已启用 ∧ 未被配置排除（`tools.disabled` 或 `policy.allowedTools`）。`availableTools()` 返回的就是该集合；请求组装时取同一口径的快照（见 4.3），两者不会出现语义差异。
 - 开关的实际生效点在"下一次请求组装"与"下一次执行前校验"。
 - 关闭时**不等待、不强杀**正在执行的调用：该调用跑完，结果照常回填，但日志会标记"禁用期间完成"。
 - 注销不等待在途调用；宿主须自行保证对象寿命（3.1.3）。
@@ -430,8 +432,9 @@ client.unregisterTool("shell_exec");
 
 ### 4.3 快照与实时校验的关系
 
-- **暴露**（请求组装）用快照：一次请求内工具集合稳定，提示词与响应可复现。
+- **暴露**（请求组装）用快照：一次请求内工具集合稳定，提示词与响应可复现；快照口径 = 已注册 ∧ 已启用 ∧ 未被 `tools.disabled`/`policy.allowedTools` 排除。
 - **执行**用实时状态：请求发出后宿主可能已经关掉 `shell_exec`，此时必须按"当前已禁用"拒绝。
+- `availableTools()` 查询**即时状态**（下一请求的快照口径与此相同），可用于启动自检与界面展示；它不返回已注销或已禁用项。
 
 两者不矛盾，是纵深防御：快照保证一致性，实时校验保证安全性。取舍上"安全 > 一致"，因为安全问题的代价不可逆。
 
@@ -578,7 +581,7 @@ enum class DangerousCommandPolicy
     Allow   ///< 不按规则拦截（仍需宿主显式开启 shell）
 };
 
-/// 工具安全策略（值对象，随 Config 传入，可在运行中替换）
+/// 工具安全策略（值对象，随 Config 在创建 Client 时注入；不支持运行中替换，整体重配置 = 重建 Client）
 struct ToolPolicy
 {
     DangerousCommandPolicy dangerousCommandPolicy = DangerousCommandPolicy::Deny; ///< 危险命令档位
@@ -648,7 +651,7 @@ public:
 | 释放 | 以下三种情况由库 `deleteLater()`：① `complete` 被调用；② 超过 `confirmationTimeoutMs`；③ 请求被取消 |
 | 迟到应答 | 超时或取消之后到达的 `complete` 直接丢弃，不重复触发释放、不再提交执行 |
 
-挂接方式：`client.setToolApprovalHandler(handler)`（不持有所有权；只能在 Client 线程调用，R-7）。未挂接 handler 时任何"需确认"场景**立即按拒绝处理**（fail-closed），错误码 `ToolConfirmationDenied`。
+挂接方式：`client->setToolApprovalHandler(handler)`（不持有所有权；只能在 Client 线程调用，R-7）。未挂接 handler 时任何"需确认"场景**立即按拒绝处理**（fail-closed），错误码 `ToolConfirmationDenied`。
 
 ```mermaid
 sequenceDiagram
@@ -807,7 +810,7 @@ struct Config
 | `retryBackoffMs` | `500` | 100–10000；若将来内置重试，作指数退避基数 |
 | `maxRetryBackoffMs` | `8000` | ≥ `retryBackoffMs`；同上 |
 | `extraHeaders` | `{}` | 字符串键值；**禁止**在此放密钥（文档明示） |
-| `extraBody` | `{"thinking":{"type":"disabled"}}` | `QJsonObject`；厂商扩展字段原样并入请求体。默认关闭 DeepSeek 思考模式，保证"默认行为 = OpenAI 行为"；核心域以本值打底、`RequestOptions::extraBody` 顶层键浅覆盖后交给适配器（02 §3.2、R-9） |
+| `extraBody` | 空 `QJsonObject` | 厂商扩展字段（`QJsonObject`）；**成员默认空**，`Config::deepSeekDefaults()` 的预设为 `{"thinking":{"type":"disabled"}}`；**裸 `Config{}` 不是预设**，宿主应显式取预设或自行填写。核心域按"预设打底、`RequestOptions::extraBody` 顶层键浅覆盖"合并后交给适配器（02 §3.2、R-9） |
 
 > 超时与重试口径已与 02 分册对齐（01 附录 B.2 的 X1/X2）：**总时长默认关闭、连接 10 s、空闲 120 s、默认不重试**；字段名以本节为准。
 
