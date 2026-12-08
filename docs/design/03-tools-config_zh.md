@@ -83,14 +83,19 @@ lib/Axon/
 ├─ include/Axon/           对外公开头文件（仅 QtCore）
 └─ src/
    ├─ core/                客户端、编排、注册表
+   ├─ internal/            内部领域设施（纯 QtCore、无 I/O；核心域可直用，满足主文档 §2.3 R4）
+   │  ├─ ShellCommandGuard.h/.cpp  危险命令规则（见 5.5.3）
+   │  └─ ToolPolicyImpl.h/.cpp     安全策略判定（见 5.5.1、4.4）
    └─ adapter/tools/       内置工具（私有头，不导出）
       ├─ OsInfoTool.h/.cpp
       ├─ FileReadTool.h/.cpp
       ├─ FileWriteTool.h/.cpp
       ├─ ShellExecTool.h/.cpp
       ├─ PathGuard.h/.cpp        路径围栏
-      └─ ShellCommandGuard.h/.cpp 危险命令规则
+      └─ ToolPolicyImpl.h        转发头（实现在 internal；仅兼容阶段 3 测试契约路径）
 ```
+
+归属说明（R4）：`ShellCommandGuard` / `ToolPolicyImpl` 是**纯 QtCore 领域策略、无 I/O**，放在 `src/internal/`，核心域（`src/core/ToolExecutor.cpp`）可直接包含；`src/adapter/tools/ToolPolicyImpl.h` 只是转发头，用于维持阶段 3 测试的 include 路径（测试不可改）。
 
 参数 Schema 一律是 JSON Schema（JSON 模式）的**子集**（Qt 5 无内置校验器，校验器自研，见 3.2）：
 
@@ -365,6 +370,7 @@ struct Error
 **执行器组件（ToolExecutor）契约**（阶段 3 评审 M-02 登记；文件路径见主文档 §11.1 的 `src/core/ToolExecutor.h`）：
 
 - 它是**内部组件**，不是公开端口：私有头、不导出、不进 `include/Axon/`，也不出现在公开 API 签名里。
+- **归属与分层（R4）**：策略判定（`ToolPolicyImpl`）与危险命令规则（`ShellCommandGuard`）是纯 QtCore 领域策略、无 I/O，位于 `src/internal/`；`ToolExecutor`（`src/core/`）直接包含 internal 头，不 include 适配器私有头。`src/adapter/tools/ToolPolicyImpl.h` 仅为兼容阶段 3 测试契约路径的转发头。
 - 职责边界：**同步执行一次已通过校验与策略的工具调用** —— 填充 `ToolContext`（取消标志、围栏根、`callId`/`requestId`，通过 `Axon/Tool.h` 的 `friend class ToolExecutor;` 写私有字段）→ 调 `Tool::execute()` → 收口结果与异常（`catch (...)` 兜底为 `ToolExecutionFailed`），工具自己返回的错误码**原样保留**。
 - **不做宿主确认**：不创建 `ToolApprovalReply`、不调用 `ToolApprovalHandler`、不等待应答、不设确认超时。确认链路（含 `confirmationTimeoutMs` 的 1000 ms 下限、取消时 `deleteLater`、迟到应答丢弃）属于 Request/Client 层，用例为 04 §8.3 的 **A-16**（`lib/Tests/tst_approval.cpp`）。
 - 策略只做**拒绝拦截**：`DangerousCommandPolicy::Deny` 命中即 `ToolPolicyDenied` 且不执行；`AskHost`/`requireConfirmationForShell|Write` 由 Request 层先走确认，批准后执行器按"已获准"执行。

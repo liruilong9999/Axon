@@ -216,7 +216,7 @@ sequenceDiagram
 | 方法/路径 | `POST {baseUrl}/chat/completions` |
 | 请求头 | `Content-Type: application/json`；`Authorization: Bearer <apiKey>`；`Accept: text/event-stream`（流式）或 `application/json`（非流式）；`User-Agent: Axon/<版本>` |
 | 鉴权覆盖 | 若 `extraHeaders` 已含 `Authorization`（自建网关常用 `x-api-key`），以 `extraHeaders` 为准，不再拼 `Bearer`；`extraHeaders` **禁止**放密钥（03 §6.2 明示） |
-| 重定向 | 显式设置 `RedirectPolicyAttribute`（不依赖 Qt 默认值），只跟随安全重定向；跨主机跳转时**丢弃** `Authorization` |
+| 重定向 | **v1 不跟随任何重定向**（避免 `Authorization` 跨主机泄漏）：显式设置 `ManualRedirectPolicy`（不依赖 Qt 默认值），3xx 一律按失败处理 → `BadRequest`，错误消息提示检查 `baseUrl`；"跟随安全重定向"列为后续可选（实现前不得声称支持） |
 | 压缩 | 不手动设 `Accept-Encoding`，交给 Qt 透明解压；若自行设置则必须自行解压（本库不自行设置） |
 | 传输 | Qt5 的 `QNetworkAccessManager` 走 HTTP/1.1（chunked 即满足 SSE），不使用 HTTP/2 |
 
@@ -621,7 +621,7 @@ DeepSeek 明确要求：**请求携带 `tools` 时，历史中每轮 assistant �
 | `ToolInvalidName` | 工具名格式/长度不合规 | false | 与 03 注册期同码（6.1） |
 | `AuthFailed` | HTTP 401 / 403 | false | 提示检查密钥 |
 | `QuotaExceeded` | HTTP 402 | false | 提示余额 |
-| `BadRequest` | HTTP 400 / 413 / 422 | false | 服务端参数问题（含"思考模式 + required"这类厂商约束），重试无意义 |
+| `BadRequest` | HTTP 400 / 413 / 422；3xx（v1 不跟随重定向，提示检查 `baseUrl`，见 3.1） | false | 服务端参数问题（含"思考模式 + required"这类厂商约束），重试无意义 |
 | `RateLimited` | HTTP 429 | true | 带 `retryAfterMs` |
 | `ServerError` | HTTP 5xx（含 503 / 504） | true | |
 | `NetworkError` | DNS 失败、连接被拒/重置、TLS 握手失败 | true | DNS/证书类通常不可恢复，仍标 true，由上层决定 |
@@ -658,7 +658,7 @@ DeepSeek 明确要求：**请求携带 `tools` 时，历史中每轮 assistant �
 | 总时长 | `requestTimeoutMs` | 0（关闭） | **核心域** | 请求发出 → 终态，覆盖含工具循环的整轮 | `Timeout`（`detail=total`），核心域收口 |
 | 取消兜底 | `cancelFallbackMs` | 30 s | **核心域** | `cancel()` 后等 provider 终态 | 强制 `cancelled()` + critical 日志（R-12） |
 
-`requestTimeoutMs` 默认 0 是有意取舍：任何非 0 值都会腰斩长回答；DeepSeek 官方在 10 分钟未开始推理时会主动断开，客户端只需保证"连接不静默"。
+`requestTimeoutMs` 默认 0 是有意取舍：任何非 0 值都会腰斩长回答；DeepSeek 官方在 10 分钟未开始推理时会主动断开，客户端只需保证"连接不静默"。**适配器不得用 `requestTimeoutMs` 计时**——该字段只由核心域消费（归属见上表"归属"列）。
 
 为什么不把空闲超时压到 30 s：
 
@@ -804,7 +804,7 @@ public:
 
 ## 十、阶段 2 交接（协议适配范围）
 
-文件命名与路径按主文档 §11.1（R-13），本册不另起名字。协议相关的 4 个公开头 + 协议 5 个私有实现 + 传输 2 个私有实现 + 2 个测试假件：
+文件命名与路径按主文档 §11.1（R-13），本册不另起名字。协议相关的 4 个公开头 + 协议 4 个私有实现 + 传输 2 个私有实现 + 2 个测试假件：
 
 | 文件 | 性质 | 内容 |
 | --- | --- | --- |
@@ -815,7 +815,6 @@ public:
 | `src/adapter/protocol/OpenAiCompatibleProvider.*` | 私有 | 请求组装、响应/流解析、事件投递、取消、超时 |
 | `src/adapter/protocol/SseParser.*` | 私有 | 5.1 / 5.2 的纯函数分帧器（含 1 MiB 上限，可独立单测） |
 | `src/adapter/protocol/JsonCodec.*` | 私有 | JSON→事件、`messages`/`tools` 序列化、`content:null` 处理 |
-| `src/adapter/protocol/DeepSeekPreset.*` | 私有 | 预设 `extraBody` 打底与合并顺序、模型名别名识别（数值仍来自 `Config::deepSeekDefaults()`） |
 | `src/adapter/protocol/ErrorMapper.*` | 私有 | 7.2 的 HTTP/网络/业务错误映射（含 `Retry-After` 解析） |
 | `src/adapter/net/IHttpTransport.h` | 私有 | `IHttpTransport` / `IHttpSink`（8.2，内部端口） |
 | `src/adapter/net/QtNetworkTransport.*` | 私有 | QNAM 实现，唯一 include QtNetwork 的地方 |

@@ -11,7 +11,12 @@
 #    （注释里提到这些名字不算违规，例如"不出现 XXX"的说明）。
 # 3. 核心域（src/core/**）禁止 include 网络/文件/配置/进程相关头：
 #    QtNetwork、QProcess、QFile、QDir、QSettings、QStandardPaths（01 分册 §5.5）。
-# 4. 协议适配器（src/adapter/protocol/**）不得 include 传输适配器（src/adapter/net/）私有头。
+# 4. 协议适配器（src/adapter/protocol/**）只允许 include 传输**端口**头
+#    `src/adapter/net/IHttpTransport.h`；其余 adapter/net 头（含 QtNetworkTransport.h 与
+#    未来新增的传输实现头）以及任何 QtNetwork 头一律违规。
+#    端口/实现的区分（t54 裁决）：协议层只认识 `IHttpTransport`/`IHttpSink` 的**形状**，
+#    不得依赖任何具体传输实现或 QtNetwork 类型；判定按 include 目标的**文件名**，
+#    因此相对路径写法（`"../net/IHttpTransport.h"`）同样放行端口、拦住实现。
 # 5. 公开头数量与名字必须是设计口径的 13 个（主文档 §3.1、01 分册 §3.1、裁决 C-8）：
 #    新增/删除公开头必须同步文档与本脚本的期望清单。
 #
@@ -205,14 +210,46 @@ foreach(_file IN LISTS _axon_core_files)
 endforeach()
 
 # ----------------------------------------------------------------------------
-# 4：适配器不互引（协议适配器不得引用传输适配器私有头）
+# 4：协议适配器只允许引用传输**端口**头（其余 adapter/net 头与 QtNetwork 一律违规）
+#    - 允许：`net/IHttpTransport.h`（协议层唯一允许包含的传输头；相对路径也按文件名放行）
+#    - 违规：`QtNetworkTransport.h`、adapter/net 下未来新增的传输实现头、任何 QtNetwork 头
+#    判定用 include 目标的**文件名**而非目录字符串，避免"相对路径绕过目录前缀检查"。
 # ----------------------------------------------------------------------------
+set(_axon_transport_port_header "IHttpTransport.h")
+
+# 扫描协议适配器文件：端口头放行，其余 net/ 路径与 QtNetwork 一律 FATAL_ERROR
+function(axon_check_protocol_includes _file _port_header_name)
+    axon_read_code_lines("${_file}" _code_lines)
+    set(_line_no 0)
+    foreach(_line IN LISTS _code_lines)
+        math(EXPR _line_no "${_line_no} + 1")
+        # 只认本行第一个 include（与 axon_check_forbidden_includes 同口径）
+        string(REGEX MATCH "#[ \t]*include[ \t]*[<\"][^>\"]*[>\"]" _inc "${_line}")
+        if(NOT _inc STREQUAL "")
+            string(REGEX REPLACE ".*[<\"]([^>\"]*)[>\"].*" "\\1" _target "${_inc}")
+            get_filename_component(_target_name "${_target}" NAME)
+            # 端口头：协议层唯一允许的传输头，直接放行
+            if(_target_name STREQUAL _port_header_name)
+                continue()
+            endif()
+            # 传输实现头（含相对路径写法）与 QtNetwork：违规
+            string(FIND "${_target}" "net/" _net_hit)
+            string(FIND "${_target}" "QtNetwork" _qtnetwork_hit)
+            if(NOT _net_hit EQUAL -1 OR NOT _qtnetwork_hit EQUAL -1)
+                message(FATAL_ERROR
+                    "[guards] 分层违规：${_file}:${_line_no} 包含了传输实现头 ${_target}"
+                    "（协议层只允许端口头 net/${_port_header_name}；传输实现与 QtNetwork 一律不得引用）")
+            endif()
+        endif()
+    endforeach()
+endfunction()
+
 file(GLOB_RECURSE _axon_protocol_files
     "${AXON_SOURCE_DIR}/src/adapter/protocol/*.h"
     "${AXON_SOURCE_DIR}/src/adapter/protocol/*.cpp")
 list(SORT _axon_protocol_files)
 foreach(_file IN LISTS _axon_protocol_files)
-    axon_check_forbidden_includes("${_file}" "adapter/net/;QtNetworkTransport")
+    axon_check_protocol_includes("${_file}" "${_axon_transport_port_header}")
 endforeach()
 
 # 汇总输出（成功路径）
@@ -220,4 +257,4 @@ list(LENGTH _axon_core_files _axon_core_count)
 list(LENGTH _axon_protocol_files _axon_protocol_count)
 message(STATUS "[guards] 通过：公开头 ${_axon_public_header_count} 个（仅 QtCore，数量与名字符合 13 头口径）；"
                "核心域 ${_axon_core_count} 个文件（零 I/O）；"
-               "协议适配器 ${_axon_protocol_count} 个文件（不引传输适配器）")
+               "协议适配器 ${_axon_protocol_count} 个文件（只允许端口头 IHttpTransport.h）")

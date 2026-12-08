@@ -129,7 +129,7 @@ graph TD
 | --- | --- | --- |
 | `OpenAiCompatibleProvider`（DeepSeek 为默认预设） | `src/adapter/protocol/` | 请求体组装、响应体解析、SSE 增量解析、`tool_calls` 分片聚合、协议错误 → `ErrorCode` 映射（详见 02 分册） |
 | `QtNetworkTransport` | `src/adapter/net/` | `QNetworkAccessManager` 生命周期、请求发送、流式读取、abort、TLS 错误识别 |
-| 内置工具适配器 | `src/adapter/tools/` | 操作系统识别（`QSysInfo`）、文件读写（`QFile`）、Shell 执行（`QProcess`）、路径 jail 与策略执行（详见 03 分册） |
+| 内置工具适配器 | `src/adapter/tools/` | 操作系统识别（`QSysInfo`）、文件读写（`QFile`）、Shell 执行（`QProcess`）、路径 jail；**策略判定在 `src/internal/`（`ToolPolicyImpl`/`ShellCommandGuard`），策略执行由 `ToolExecutor`（core）负责**（详见 03 分册与主文档 §11.1 R4 注记） |
 | 事件出口 | `src/core/Request.cpp` 等 | 把核心域内部回调翻译成 Qt 信号，保证在 Client 所属线程发射 |
 
 判断规则（一句话）：**只要代码里出现"网络、文件、进程、环境变量、系统信息"字样，它就不属于核心域。**
@@ -723,15 +723,15 @@ lib/
 │  │  ├─ Client.h  Session.h  Request.h          Client / Session / Request（pimpl，01）
 │  │  └─ Axon.h                                  汇总 include（便利）
 │  └─ src/
-│     ├─ composition/DefaultComposition.cpp  ④  唯一允许 new 适配器的 TU
+│     ├─ composition/DefaultComposition.cpp/.h  ④  唯一允许 new 适配器的 TU
 │     ├─ core/                               ④  核心域实现
-│     │  ├─ Client.cpp  Session.cpp  Request.cpp
-│     │  ├─ Conversation.cpp  ToolLoop.cpp  ContextCompactor.cpp
-│     │  ├─ Config.cpp  Error.cpp  Types.cpp
-│     │  └─ private/Client_p.h  Session_p.h  Request_p.h  Conversation_p.h  ToolRegistry.h
+│     │  ├─ Client.cpp  Session.cpp  Request.cpp  ToolContext.cpp
+│     │  ├─ Conversation.cpp/.h  ToolLoop.cpp/.h  ContextCompactor.cpp/.h
+│     │  ├─ ToolExecutor.cpp/.h  Config.cpp  Error.cpp  LlmProvider.cpp  ProviderConfig.cpp
+│     │  └─ private/Client_p.h  Session_p.h  Request_p.h  ToolContext_p.h  ToolRegistry.h
 │     ├─ adapter/protocol/                   ④  协议适配器（详见 02）
 │     │  ├─ OpenAiCompatibleProvider.cpp/.h  SseParser.cpp/.h
-│     │  ├─ JsonCodec.cpp/.h  DeepSeekPreset.cpp/.h
+│     │  ├─ JsonCodec.cpp/.h
 │     │  └─ ErrorMapper.cpp/.h
 │     ├─ adapter/net/                        ④  传输适配器（内部端口实现）
 │     │  ├─ IHttpTransport.h                     内部端口（私有）
@@ -739,15 +739,16 @@ lib/
 │     ├─ adapter/tools/                      ④  内置工具（详见 03）
 │     │  ├─ OsInfoTool.cpp/.h  FileReadTool.cpp/.h
 │     │  ├─ FileWriteTool.cpp/.h  ShellExecTool.cpp/.h
-│     │  └─ ToolPolicyImpl.cpp/.h  PathGuard.cpp/.h  ShellCommandGuard.cpp/.h
-│     └─ internal/                           ④  内部基础设施
-│        ├─ AxonLog.cpp/.h  ThreadCheck.cpp/.h  MetaTypes.cpp/.h
-│        └─ Version.cpp
+│     │  └─ PathGuard.cpp/.h
+│     └─ internal/                           ④  内部基础设施（纯 QtCore、无 I/O；元类型注册在 core/Client.cpp 的 registerAxonMetaTypes，无 MetaTypes.*）
+│        ├─ AxonLog.cpp/.h  ThreadCheck.cpp/.h
+│        ├─ Version.cpp
+│        └─ ToolPolicyImpl.cpp/.h  ShellCommandGuard.cpp/.h   领域策略：ToolExecutor（core）直用；adapter/tools/ToolPolicyImpl.h 为测试契约转发头（R4）
 ├─ Tests/                                    ③  QtTest 单元测试
 │  ├─ CMakeLists.txt                             每个 tst_*.cpp 一个目标 + add_test
-│  ├─ tst_config.cpp  tst_error.cpp  tst_request_state.cpp
-│  ├─ tst_sse.cpp  tst_tool_registry.cpp  tst_tools_file.cpp
-│  ├─ fake/FakeLlmProvider.cpp/.h  FakeHttpTransport.cpp/.h  FakeTool.cpp/.h
+│  ├─ tst_config.cpp  tst_error.cpp  tst_sse.cpp  tst_request_state.cpp
+│  ├─ tst_tools_file.cpp  tst_tools_shell.cpp  tst_tool_policy.cpp  tst_async.cpp  tst_approval.cpp
+│  ├─ fake/FakeLlmProvider.cpp/.h  FakeHttpTransport.cpp/.h  FakeTool.cpp/.h  FakeApprovalHandler.cpp/.h
 │  └─ consumers/addsub  consumers/findpkg        A9 消费者样例（独立工程，不参与主构建）
 └─ Example/                                  ⑤  示例（应用级组合根）
    ├─ CMakeLists.txt

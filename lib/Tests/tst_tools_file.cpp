@@ -304,7 +304,7 @@ void TstToolsFile::fenceRejectsSymlinkEscape()
 
 void TstToolsFile::emptyFenceMakesToolsUnavailable()
 {
-    axon::PathGuard guard(QString());
+    axon::PathGuard guard{QString()};
     QCOMPARE(false, guard.isUsable());
 
     axon::ToolsConfig::FileRead readConfig;

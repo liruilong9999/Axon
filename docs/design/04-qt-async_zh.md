@@ -41,7 +41,7 @@
 | 流式节流 | 核心域合并 16 ms 或满 8 KiB 立即冲刷；`finished`/`failed` 前强制冲刷；取消时**丢弃待发**增量 | 逐 token 发信号的代价在 UI 重排，不在 CPU |
 | 取消 | 同步置位 `Cancelling` + 异步 `abort` + `provider.cancelFallbackMs`（默认 30000 ms）兜底定时器 | 核心域实现，满足"最迟 `cancelFallbackMs` 内必进 `cancelled()`"（R-12）；不复用空闲/总时长超时 |
 | 超时 | 连接/空闲超时在适配器（02）；总超时在核心域 Request（01，覆盖工具循环） | 各管一段，不重复计时 |
-| 异常 | 公共边界 `try/catch(...)` 收口为 `InternalError`；工具边界兜底为 `ToolExecutionFailed`；核心域不抛 | 01 E2 + 03 §3.1.4；异常不穿透 Qt 事件循环 |
+| 异常 | 公共边界 `try/catch(...)` 收口：有 Request 可承载终态的入口 → `failed(InternalError)`，无 Request 的入口 → `nullptr`/默认值 + 中文 warning（不产生终态）；工具边界兜底为 `ToolExecutionFailed`；核心域不抛 | 01 E2 + 03 §3.1.4；异常不穿透 Qt 事件循环；v1 要求启用异常（Qt 默认） |
 | 测试 | QtTest + `QSignalSpy`/`QTRY_*` + 假 Provider/假 Transport/假工具；禁止 `sleep` | 毫秒级、可重复、无网络 |
 
 ### 0.3 线程裁决（已由 01 按 R 表采纳）
@@ -995,8 +995,8 @@ sequenceDiagram
 ### 6.2 异常策略（Qt5 风格，异常不穿透）
 
 - 核心域不抛异常、不用异常做控制流；错误一律 `Error` 值对象（01 E1）。
-- 公共边界（`Client::create`/`createWithProvider`、`Session::send`、`Request::cancel`、provider/tool 调用点）用 `try/catch(...)` 收口为 `InternalError`（01 E2）；工具边界兜底为 `ToolExecutionFailed`（03 §3.1.4）。
-- `catch` 块包在 `#if !defined(QT_NO_EXCEPTIONS)` 内，保证 Qt 以 `-fno-exceptions` 构建时仍可编译。
+- 公共边界收口（01 E2）：**有 Request 可承载终态的入口**（`Request` 内部路径、provider/tool 回调路径）用 `try/catch(...)` 收口为 `failed(Error{InternalError})`；**无 Request 的入口**（`Client::create`/`createWithProvider` 返回 `nullptr` + `Error` 出参；`Session::send` 返回 `nullptr` + 中文 warning；`Session` 的查询/追加返回默认值 + 中文 warning）**不抛异常**；工具边界兜底为 `ToolExecutionFailed`（03 §3.1.4）。
+- **v1 明确要求启用异常（Qt 默认配置），不支持 `QT_NO_EXCEPTIONS` 构建**：全仓 `catch` 未加条件编译守卫，若宿主以 `QT_NO_EXCEPTIONS` 构建，库**不承诺可用**；后续可选：统一 `AXON_TRY`/`AXON_CATCH` 宏（本期不做）。
 - 公开 API 不声明 `noexcept`（保持 Qt5 风格与 ABI 简单）。
 - 用户槽内抛异常会穿透 Qt 事件循环（Qt 文档视为未定义行为）；文档明确要求槽内不得抛异常，库不捕获用户槽异常（那是使用方边界）。
 - `bad_alloc` 不特殊处理（与 Qt 一致）。
@@ -1018,7 +1018,7 @@ sequenceDiagram
 | 工具确认超时/拒绝 | `toolCallFinished` 带 `ToolConfirmationTimeout`/`ToolConfirmationDenied` | 不执行工具（5.5） |
 | 工具失败/取消 | `toolCallFinished` 带 `Error` | 单工具失败不自动终止回合；是否终止由 03/01 策略决定 |
 | 线程误用 | 同步返回 `false`/空 + warning（不产生终态） | 错误码 `ConfigInvalid`（R-7） |
-| 内部异常 | `failed(Error{InternalError})` | 公共边界收口 |
+| 内部异常 | 有 Request 可承载终态 → `failed(Error{InternalError})`；无 Request 的入口 → `nullptr`/默认值 + 中文 warning（不产生终态） | 公共边界收口（6.2） |
 
 ### 6.4 日志
 
@@ -1278,7 +1278,7 @@ QTEST_GUILESS_MAIN(TestRequestAsync)   // 无 GUI：不需要 QApplication
 | 项 | 内容 | 验收 |
 | --- | --- | --- |
 | 公开头 | 主文档 §3.1 的 **13 个头**（`Export.h`/`Version.h`/`Types.h`/`Error.h`/`ProviderConfig.h`/`Config.h`/`ToolPolicy.h`/`Tool.h`/`LlmProvider.h`/`Client.h`/`Session.h`/`Request.h`/`Axon.h`）；`Request.h`/`Client.h`/`Session.h` 用 pimpl；`ToolContext` 析构在 `.cpp` + `Q_DISABLE_COPY`；值类型头写 `Q_DECLARE_METATYPE` | `HeaderHygiene` 只给 Core 头路径可编译 |
-| 私有头 | `src/core/private/Client_p.h`、`Session_p.h`、`Request_p.h`、`ToolRegistry.h`；`src/internal/AxonLog.h`、`ThreadCheck.h`、`MetaTypes.h`、`Version.h`（R-13） | 不安装、不被公开头 include |
+| 私有头 | `src/core/private/Client_p.h`、`Session_p.h`、`Request_p.h`、`ToolRegistry.h`；`src/internal/AxonLog.h`、`ThreadCheck.h`、`Version.h`（R-13）；元类型注册在 `src/core/Client.cpp` 的 `registerAxonMetaTypes`（无独立 `MetaTypes.h`） | 不安装、不被公开头 include |
 | 元类型 | `Client::create`/`createWithProvider` 内 `qRegisterMetaType`（幂等；含 `Error`/`Response`/`ToolResult`/`ToolCallInfo`） | 跨线程连接用例可送达 |
 | 线程骨架 | `QThreadPool` 惰性创建 + 有界析构；QNAM 惰性创建于 Client 线程；`started` 队列投递 | 析构不卡死（假工具 100 ms 响应）；A-17 通过 |
 | 信号骨架 | **8 个 `Request` 信号**（含 `toolApprovalRequested`）+ `Client::errorOccurred`；终态单一收口 | 终态唯一性用例（假 provider） |

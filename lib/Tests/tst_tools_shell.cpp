@@ -287,7 +287,7 @@ void TstToolsShell::dangerousCommandTable()
     QFETCH(QString, command);
     QFETCH(bool, dangerous);
 
-    axon::ToolPolicyImpl policyImpl(axon::ToolPolicy());
+    axon::ToolPolicyImpl policyImpl{axon::ToolPolicy()};
     QCOMPARE(dangerous, policyImpl.isDangerousCommand(command));
 }
 

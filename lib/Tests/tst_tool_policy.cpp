@@ -146,7 +146,7 @@ void TstToolPolicy::defaults()
 
 void TstToolPolicy::emptyCommandIsSafe()
 {
-    axon::ToolPolicyImpl impl(axon::ToolPolicy());
+    axon::ToolPolicyImpl impl{axon::ToolPolicy()};
     QCOMPARE(false, impl.isDangerousCommand(QString()));
     QCOMPARE(false, impl.isDangerousCommand(QString("   ")));
 }

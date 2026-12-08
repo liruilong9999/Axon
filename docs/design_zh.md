@@ -106,7 +106,7 @@ graph TD
 | 核心域 | `src/core/` | 会话、请求状态机、工具循环、上下文压缩、终态收口 | 任何 I/O、协议字段、线程原语 |
 | 协议适配 | `src/adapter/protocol/` | 请求体组装、SSE 分帧与增量、`tool_calls` 聚合、错误码映射 | 工具执行、重试决策、UI |
 | 传输适配 | `src/adapter/net/` | `QNetworkAccessManager`、流式读取、abort、TLS/网络错误识别 | 解析业务语义 |
-| 工具适配 | `src/adapter/tools/` | 4 个内置工具、路径围栏、危险命令规则、确认通道 | 对话编排、模型调用 |
+| 工具适配 | `src/adapter/tools/` | 4 个内置工具、路径围栏、确认通道；**领域策略** `ToolPolicyImpl`/`ShellCommandGuard` 在 `src/internal/`（core 与 adapter 共用；`adapter/tools/ToolPolicyImpl.h` 仅测试契约转发头，R4） | 对话编排、模型调用 |
 | 组合根 | `src/composition/` | 按 `Config` 构造 provider/transport，注入 `Client` | 业务策略 |
 | 示例（应用级组合根） | `lib/Example/` | 读配置文件、合并环境变量、构造 `Config`、创建 `Client` | 库内部职责 |
 
@@ -1022,12 +1022,13 @@ lib/
 │     ├─ core/                                   ②  阶段 2 只有桩：构造/析构/空实现，无业务逻辑
 │     │  ├─ Client.cpp  Session.cpp  Request.cpp  ToolContext.cpp       ②
 │     │  ├─ private/Client_p.h  Session_p.h  Request_p.h  ToolContext_p.h  ②
-│     │  └─ （阶段 4 新增）Conversation/ToolLoop/ContextCompactor/Config/Error/Types.cpp、ToolExecutor.cpp/.h、private/ToolRegistry.h  ④
-│     ├─ composition/DefaultComposition.cpp      ④  唯一 new 适配器的 TU
-│     ├─ adapter/protocol/                       ④  OpenAiCompatibleProvider、SseParser、JsonCodec、DeepSeekPreset、ErrorMapper
+│     │  └─ （阶段 4 新增）Conversation/ToolLoop/ContextCompactor/Config/Error、LlmProvider/ProviderConfig.cpp、ToolExecutor.cpp/.h、private/ToolRegistry.h  ④
+│     ├─ composition/DefaultComposition.cpp/.h    ④  唯一 new 适配器的 TU
+│     ├─ adapter/protocol/                       ④  OpenAiCompatibleProvider、SseParser、JsonCodec、ErrorMapper
 │     ├─ adapter/net/                            ④  IHttpTransport.h、QtNetworkTransport
-│     ├─ adapter/tools/                          ④  OsInfoTool、FileReadTool、FileWriteTool、ShellExecTool、PathGuard、ShellCommandGuard、ToolPolicyImpl
-│     └─ internal/                               ④  AxonLog、ThreadCheck、MetaTypes、Version
+│     ├─ adapter/tools/                          ④  OsInfoTool、FileReadTool、FileWriteTool、ShellExecTool、PathGuard
+│     │                                              （ToolPolicyImpl/ShellCommandGuard 为纯 QtCore 领域策略，实现在 src/internal；adapter/tools/ToolPolicyImpl.h 仅为测试契约保留的转发头，R4）
+│     └─ internal/                               ④  AxonLog、ThreadCheck、Version、ShellCommandGuard、ToolPolicyImpl（纯 QtCore 领域策略、无 I/O，core 直用；R4）；元类型注册已并入 src/core/Client.cpp 的 registerAxonMetaTypes（无独立 MetaTypes 文件）
 ├─ Tests/
 │  ├─ CMakeLists.txt                             ③  每个 tst_*.cpp 一个目标 + add_test
 │  ├─ tst_config / tst_error / tst_sse / tst_request_state
@@ -1163,7 +1164,7 @@ lib/
 
 **R-12 取消兜底。** 核心域新增 `provider.cancelFallbackMs`（默认 30000，范围 1000～300000）：`cancel()` 后若 provider 在该时长内未给出终态，核心域强制 `cancelled()` 并记 critical 日志。不复用 `streamIdleTimeoutMs`（适配器层、默认 120 s、语义是"无字节"）与 `requestTimeoutMs`（默认 0 = 关闭）。A-04 用短值（如 200 ms）断言"必进 cancelled 且恰 1 次"。
 
-**R-13 命名、CMake 与内联。** 私有文件唯一口径见主文档 §11.1：`src/core/private/<Class>_p.h`；`src/internal/AxonLog.h`、`ThreadCheck.h`、`MetaTypes.h`、`Version.h`；协议 `OpenAiCompatibleProvider.*`、`SseParser.*`、`JsonCodec.*`、`DeepSeekPreset.*`、`ErrorMapper.*`；传输 `IHttpTransport.h`、`QtNetworkTransport.*`；工具 `OsInfoTool.*`、`FileReadTool.*`、`FileWriteTool.*`、`ShellExecTool.*`、`PathGuard.*`、`ShellCommandGuard.*`、`ToolPolicyImpl.*`；测试假件目录 `Tests/fake/`（小写），文件 `FakeLlmProvider.*`、`FakeHttpTransport.*`、`FakeTool.*`。CMake 最低 **3.16**；顶层判断用 `CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR`（不用 3.21 的 `PROJECT_IS_TOP_LEVEL`）；`FetchContent(SOURCE_SUBDIR)` 需 3.18+，3.14～3.17 用 `FetchContent_GetProperties` 回退。内联虚析构：**端口基类豁免**（纯虚接口、无数据成员，`virtual ~LlmProvider() = default;` 可内联，ABI 稳定）；**pimpl 类不允许**（`QScopedPointer<Private>` 需要完整类型，析构必须在 `.cpp` 定义）。
+**R-13 命名、CMake 与内联。** 私有文件唯一口径见主文档 §11.1：`src/core/private/<Class>_p.h`；`src/internal/AxonLog.h`、`ThreadCheck.h`、`Version.h`、`ToolPolicyImpl.*`、`ShellCommandGuard.*`（领域策略，core 直用；`adapter/tools/ToolPolicyImpl.h` 为测试契约转发头，R4）；元类型注册在 `src/core/Client.cpp`（`registerAxonMetaTypes`，无独立 `MetaTypes.h/.cpp`）；协议 `OpenAiCompatibleProvider.*`、`SseParser.*`、`JsonCodec.*`、`ErrorMapper.*`；传输 `IHttpTransport.h`、`QtNetworkTransport.*`；工具 `OsInfoTool.*`、`FileReadTool.*`、`FileWriteTool.*`、`ShellExecTool.*`、`PathGuard.*`；测试假件目录 `Tests/fake/`（小写），文件 `FakeLlmProvider.*`、`FakeHttpTransport.*`、`FakeTool.*`。CMake 最低 **3.16**；顶层判断用 `CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR`（不用 3.21 的 `PROJECT_IS_TOP_LEVEL`）；`FetchContent(SOURCE_SUBDIR)` 需 3.18+，3.14～3.17 用 `FetchContent_GetProperties` 回退。内联虚析构：**端口基类豁免**（纯虚接口、无数据成员，`virtual ~LlmProvider() = default;` 可内联，ABI 稳定）；**pimpl 类不允许**（`QScopedPointer<Private>` 需要完整类型，析构必须在 `.cpp` 定义）。
 
 **R-14 其余 Minor 合并处置。**
 
